@@ -1,0 +1,32 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using these metadata."
+title: "eurostat-client"
+abstract: >-
+  A small, generic Python client for the Eurostat dissemination API that
+  fetches any dataset's JSON-stat response and unpacks it into tidy
+  per-observation rows, with every dimension decoded to both code and label,
+  status flags attached, and an optional pandas DataFrame.
+type: software
+authors:
+  - family-names: "Morão"
+    given-names: "Hugo"
+    email: "hfmorao@gmail.com"
+version: "0.1.0"
+date-released: "2026-09-26"
+license: MIT
+repository-code: "https://github.com/hmorao95/eurostat-client"
+url: "https://github.com/hmorao95/eurostat-client"
+keywords:
+  - eurostat
+  - json-stat
+  - statistics
+  - open-data
+  - api
+  - python
+references:
+  - type: data
+    title: "Eurostat dissemination API"
+    authors:
+      - name: "Eurostat, European Commission"
+    url: "https://ec.europa.eu/eurostat/web/user-guides/data-browser/api-data-access/api-introduction"
+    notes: "Underlying EU statistics accessed through this client."

@@ -1,3 +1,0 @@
-requests>=2.20
-# Optional, only for the *_dataframe / to_dataframe helpers:
-# pandas>=1.3
