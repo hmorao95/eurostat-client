@@ -1,6 +1,6 @@
-# eurostat-client
+# eurostat-api
 
-[![CI](https://github.com/hmorao95/eurostat-client/actions/workflows/ci.yml/badge.svg)](https://github.com/hmorao95/eurostat-client/actions/workflows/ci.yml)
+[![CI](https://github.com/hmorao95/eurostat-api/actions/workflows/ci.yml/badge.svg)](https://github.com/hmorao95/eurostat-api/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
@@ -39,15 +39,15 @@ The API is public: no key or account is needed.
 ## Installation
 
 ```bash
-git clone https://github.com/hmorao95/eurostat-client.git
-cd eurostat-client
+git clone https://github.com/hmorao95/eurostat-api.git
+cd eurostat-api
 uv sync
 ```
 
 To use it from another uv project, with the optional pandas support:
 
 ```bash
-uv add "eurostat-client[pandas] @ git+https://github.com/hmorao95/eurostat-client"
+uv add "eurostat-api[pandas] @ git+https://github.com/hmorao95/eurostat-api"
 ```
 
 ## Usage
@@ -119,7 +119,7 @@ deselected by default (run it with `uv run pytest -m live`).
 
 If you use this package, please cite it (see [CITATION.cff](CITATION.cff)):
 
-> Morão, H. (2026). *eurostat-client* (version 0.1.0). https://github.com/hmorao95/eurostat-client
+> Morão, H. (2026). *eurostat-api* (version 0.1.0). https://github.com/hmorao95/eurostat-api
 
 ## License
 

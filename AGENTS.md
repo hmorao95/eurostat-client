@@ -5,7 +5,7 @@ may find it useful too.
 
 ## What this is
 
-`eurostat-client` is a small, typed, generic Python client for the Eurostat
+`eurostat-api` is a small, typed, generic Python client for the Eurostat
 dissemination API (EU open statistics). For any dataset code it fetches the
 JSON-stat response and unpacks the flattened value array into tidy
 per-observation rows, decoding every dimension to code and label and attaching

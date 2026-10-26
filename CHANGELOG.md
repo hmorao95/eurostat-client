@@ -12,6 +12,10 @@ installable, typed package with a command-line interface, tests and CI.
 
 ### Changed
 
+- Renamed the repository from `eurostat-client` to `eurostat-api` and the
+  distribution from `eurostat-client` to `eurostat-api`. The import name
+  (`eurostat_client`) and the CLI command (`eurostat-client`) are unchanged.
+  GitHub redirects the old URLs.
 - **Breaking: the import name is now `eurostat_client`.** The client was a
   top-level module, `eurostat.py`, imported as `eurostat`, which clashes with the
   unrelated [`eurostat`](https://pypi.org/project/eurostat/) package on PyPI.
@@ -54,4 +58,4 @@ installable, typed package with a command-line interface, tests and CI.
 
 - `requirements.txt` (replaced by `pyproject.toml` and `uv.lock`).
 
-[Unreleased]: https://github.com/hmorao95/eurostat-client/commits/main
+[Unreleased]: https://github.com/hmorao95/eurostat-api/commits/main

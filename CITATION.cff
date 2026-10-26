@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it using these metadata."
-title: "eurostat-client"
+title: "eurostat-api"
 abstract: >-
   A small, generic Python client for the Eurostat dissemination API that
   fetches any dataset's JSON-stat response and unpacks it into tidy
@@ -14,8 +14,8 @@ authors:
 version: "0.1.0"
 date-released: "2026-09-26"
 license: MIT
-repository-code: "https://github.com/hmorao95/eurostat-client"
-url: "https://github.com/hmorao95/eurostat-client"
+repository-code: "https://github.com/hmorao95/eurostat-api"
+url: "https://github.com/hmorao95/eurostat-api"
 keywords:
   - eurostat
   - json-stat
