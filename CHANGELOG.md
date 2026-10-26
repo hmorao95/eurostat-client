@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com),
+and this project adheres to [Semantic Versioning](https://semver.org).
+
+## [Unreleased]
+
+The first versioned release, 0.1.0. It turns the single-file module into an
+installable, typed package with a command-line interface, tests and CI.
+
+### Changed
+
+- **Breaking: the import name is now `eurostat_client`.** The client was a
+  top-level module, `eurostat.py`, imported as `eurostat`, which clashes with the
+  unrelated [`eurostat`](https://pypi.org/project/eurostat/) package on PyPI.
+  Replace `from eurostat import Eurostat` with
+  `from eurostat_client import Eurostat`. No `eurostat` alias is shipped, because
+  installing one would shadow or be shadowed by that package. `Eurostat`, its
+  methods and `build_session` are otherwise unchanged.
+- **Breaking: the command line.** `python eurostat.py DATASET --filter geo=DE
+  --dims --limit N` is replaced by a python-fire CLI, installed as the
+  `eurostat-client` console script and runnable as `python -m eurostat_client`:
+  `eurostat-client data DATASET --geo DE --limit N` and
+  `eurostat-client dimensions DATASET --geo DE`. Repeating a dimension in the old
+  `--filter` flag crashed; a list is now written as `--geo '[DE,FR]'`.
+- The code lives in a `src/eurostat_client/` package (`core.py`, re-exported by
+  `__init__.py`), with a `py.typed` marker.
+- Dependencies are declared in `pyproject.toml` (built with hatchling) instead of
+  `requirements.txt`; pandas is the optional `pandas` extra. `urllib3` is now a
+  declared dependency, since `Retry` is imported from it directly, and the
+  fallback import through `requests.packages` is gone.
+- `Eurostat.to_dataframe()` is annotated as returning a `pandas.DataFrame`, and
+  its missing-pandas error names the extra to install.
+
+### Added
+
+- CLI subcommands `data`, `dimensions`, `categories` (one dimension's
+  `code -> label` map) and `raw` (the JSON-stat payload), with a `--lang` option.
+- Google-style docstrings and full type annotations, checked by strict mypy and ty.
+- An offline test suite with a fake HTTP session, covering the JSON-stat
+  unpacking, the request parameters, HTTP errors, `dimensions`,
+  `to_dataframe` and the CLI. A `live` test against the real API is deselected
+  by default.
+- A test that the version agrees across `pyproject.toml`, `CITATION.cff` and the
+  README citation.
+- Quality gate and tooling: ruff (lint and format), codespell, deptry,
+  interrogate, mypy, ty, pytest with coverage, pre-commit hooks, and GitHub
+  Actions workflows for CI and publishing.
+- `CHANGELOG.md`, `CITATION.cff`, `AGENTS.md` and `CLAUDE.md`; a uv lock file.
+
+### Removed
+
+- `requirements.txt` (replaced by `pyproject.toml` and `uv.lock`).
+
+[Unreleased]: https://github.com/hmorao95/eurostat-client/commits/main

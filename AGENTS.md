@@ -1,0 +1,115 @@
+# Agent guide
+
+Instructions for AI coding agents working in this repository. Human contributors
+may find it useful too.
+
+## What this is
+
+`eurostat-client` is a small, typed, generic Python client for the Eurostat
+dissemination API (EU open statistics). For any dataset code it fetches the
+JSON-stat response and unpacks the flattened value array into tidy
+per-observation rows, decoding every dimension to code and label and attaching
+status flags. It also lists a dataset's dimensions, returns an optional pandas
+DataFrame, and has a python-fire CLI.
+
+Layout:
+
+- `src/eurostat_client/`: the package (`core.py` is the whole implementation;
+  `__init__.py` re-exports; `__main__.py` enables `python -m`; `py.typed`).
+- `tests/`: network-mocked pytest suite (no API calls by default).
+
+The import name is `eurostat_client`. Do not rename it to `eurostat`: that name
+belongs to an unrelated package on PyPI.
+
+## Setup
+
+Managed with [uv](https://docs.astral.sh/uv/). One command:
+
+```bash
+uv sync
+```
+
+Run anything through `uv run` (the console script lives in `.venv`):
+
+```bash
+uv run eurostat-client dimensions tran_hv_frmod --geo DE
+uv run python -m eurostat_client --help
+```
+
+The Eurostat API is public and needs no key or account. There are no secrets in
+this project; if one is ever needed, read it from an environment variable and
+never write it to a file, a log or a test.
+
+## Quality gate (must pass before every commit)
+
+CI runs exactly these; run them locally first:
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run codespell src tests README.md CHANGELOG.md
+uv run deptry src
+uv run interrogate -c pyproject.toml src tests         # docstring coverage >= 95%
+uv run mypy                                             # strict
+uv run ty check
+uv run pytest                                           # also checks pyproject == CITATION == README
+```
+
+Do not weaken the gate to make it pass. Fix the code, or if a rule is genuinely
+wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
+
+## Conventions
+
+- **Docstrings**: verbose Google style: a summary line, an explanatory
+  paragraph, then typed `Args:` / `Returns:` / `Yields:` / `Raises:`. Every
+  public and most private functions are documented; `interrogate` and the ruff
+  `D`/`DOC` rules enforce this. Comment non-obvious lines.
+- **Typing**: `mypy --strict` and `ty check` must pass; annotate everything.
+  `from __future__ import annotations` is on.
+- **Exceptions**: assign the message to a `msg` variable, then `raise` (ruff
+  `EM`). User-facing messages are fine.
+- **HTTP**: every request goes through `Eurostat.dataset_json`, the single choke
+  point, on a session from `build_session()` (retries on 429/5xx). Tests stub
+  `session.get`; never hit the network in tests.
+- **JSON-stat**: `_tidy` unravels the row-major flat index using the strides of
+  `size`; keep it covered by tests when touching it.
+- **Line length**: formatter targets 88; `E501` allows up to 150.
+- **Imports**: fire is imported lazily inside `main()`, and pandas lazily inside
+  `to_dataframe()` (it is an optional extra), on purpose.
+
+## Tests
+
+- Never hit the network. Stub `session.get` with the fake session in
+  `tests/test_eurostat_client.py` (`_FakeSession`, `_client`).
+- A test that needs the real API must be marked `@pytest.mark.live`; those are
+  deselected by default (`uv run pytest -m live` runs them).
+- CLI tests drive fire directly: `fire.Fire(cli, command=[...])`.
+- Add tests for every new behavior; keep coverage healthy.
+
+## Dependencies
+
+- Add runtime deps with `uv add <pkg>`; dev/typing deps go in the `dev`/`typing`
+  groups in `pyproject.toml`.
+- pandas is the optional `pandas` extra (`[project.optional-dependencies]`); it
+  is also in the `dev` group so the tests can exercise `to_dataframe()`.
+- A dependency used only indirectly (not imported) must be added to
+  `[tool.deptry.per_rule_ignores] DEP002`.
+
+## Git and releases
+
+- Work on a branch (`feature/…`, `fix/…`, `chore/…`), open a PR, and squash-merge
+  once CI is green. Reference issues with `Closes #N`.
+- **Commit as the repo owner. Never add a Co-Authored-By / AI-authorship trailer
+  to commits, tags or PRs.** Do not skip hooks or bypass signing.
+- **Releasing** (SemVer): after merging to `main`,
+  1. move the `[Unreleased]` changelog items under a new `## [X.Y.Z] - <date>`
+     section and update the compare links at the bottom;
+  2. bump the version in **`pyproject.toml`**, **`CITATION.cff`**, the README
+     citation line, and **`uv.lock`** (`uv lock`);
+  3. commit, push, wait for CI;
+  4. `git tag -a vX.Y.Z` and `gh release create vX.Y.Z`.
+- A published GitHub release triggers `.github/workflows/publish.yml` (uv build +
+  `uv publish` via PyPI Trusted Publishing, no token). The publish job re-checks
+  that the tag, `pyproject` and `CITATION` versions all agree before uploading.
+  The package is not on PyPI yet: set up the Trusted Publisher (and the `pypi`
+  environment) before the first release.
