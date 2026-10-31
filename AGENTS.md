@@ -69,13 +69,15 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
 - **Exceptions**: assign the message to a `msg` variable, then `raise` (ruff
   `EM`). User-facing messages are fine.
 - **HTTP**: every request goes through `Eurostat.dataset_json`, the single choke
-  point, on a session from `build_session()` (retries on 429/5xx). Tests stub
-  `session.get`; never hit the network in tests.
+  point, on a session from `build_session()` (retries on 429/5xx). The async
+  client's choke point is `AsyncEurostat.dataset_json` (httpx, the same retry
+  policy, a semaphore for `max_concurrency`). Tests stub `session.get` (sync)
+  or use `httpx.MockTransport` (async); never hit the network in tests.
 - **JSON-stat**: `_tidy` unravels the row-major flat index using the strides of
   `size`; keep it covered by tests when touching it.
 - **Line length**: formatter targets 88; `E501` allows up to 150.
-- **Imports**: fire is imported lazily inside `main()`, and pandas lazily inside
-  `to_dataframe()` (it is an optional extra), on purpose.
+- **Imports**: fire is imported lazily inside `main()`, and pandas and polars
+  lazily inside the DataFrame helpers (they are optional extras), on purpose.
 
 ## Tests
 

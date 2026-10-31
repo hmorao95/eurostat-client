@@ -24,7 +24,12 @@ dimension's category, so instead of a packed array you get rows like
 - Decodes each dimension to its code and label, and attaches status flags
   (provisional, estimate, ...).
 - Lists a dataset's dimensions and their `code -> label` maps.
-- Returns plain dicts, or a pandas DataFrame with the optional `pandas` extra.
+- Returns plain dicts, or a pandas DataFrame with the optional `pandas` extra:
+  the default shape, an opt-in tidy shape (`tidy=True`) shared with the sibling
+  wrappers, or a polars frame (`as_polars=True`, `polars` extra).
+- Keeps a CSV extract current with `update_csv` and writes Parquet with
+  `to_parquet`.
+- An async client, `AsyncEurostat`, fetches many datasets concurrently.
 - Retries transient failures (HTTP 429 and 5xx) with exponential backoff.
 
 The API is public: no key or account is needed.
@@ -91,6 +96,102 @@ Notes:
 - **Flags** (e.g. provisional, estimate) are attached as a `flag` field when
   present.
 
+## Tidy output
+
+`to_dataframe(..., tidy=True)` returns the tidy shape shared by the sibling API
+wrappers (eia-api and others), so extracts from different sources stack
+cleanly. The default output is unchanged; `tidy` is opt-in.
+
+```python
+df = es.to_dataframe("sts_inpr_m", {"geo": ["DE", "FR"], "nace_r2": "C"}, tidy=True)
+#         date freq indic_bt nace_r2 s_adj geo  value unit
+# 0 2015-01-01    M     PROD       C    CA  DE   98.1  I21
+```
+
+The columns are exactly, in order:
+
+- `date`: the start of the period as tz-naive `datetime64[ns]` (`2022` is
+  2022-01-01, `2022-S2` and `2022-Q3` are 2022-07-01, `2022-03` is 2022-03-01,
+  `2022-W05` is that ISO week's Monday);
+- one string column per JSON-stat dimension except time and `unit`, named after
+  the dimension id (`freq`, `geo`, `nace_r2`, ...), in the dataset's dimension
+  order, holding codes, not labels;
+- `value`: `float64` (non-numeric values become `NaN`, the row is kept);
+- `unit`: the code of the dataset's `unit` dimension (e.g. `I21`, `THS_T`), or
+  `<NA>` if the dataset has none.
+
+Labels and status flags are dropped. Rows are sorted by the dimension columns,
+then `unit`, then `date`.
+
+## Polars
+
+Install the `polars` extra and pass `as_polars=True` (with or without `tidy`):
+
+```bash
+uv add "eurostat-api[polars] @ git+https://github.com/hmorao95/eurostat-api"
+```
+
+```python
+pl_df = es.to_dataframe("sts_inpr_m", {"geo": "DE"}, tidy=True, as_polars=True)
+```
+
+## Incremental updates
+
+`update_csv` keeps a CSV extract current. The first run writes the full extract;
+later runs fetch the dataset again, append new observations, overwrite revised
+values and flags, keep history that is no longer in the fresh pull (for example
+outside a moving `sinceTimePeriod`), and return only the new or revised rows. If
+nothing changed the file is left untouched.
+
+```python
+changed = es.update_csv("inpr_de.csv", "sts_inpr_m", {"geo": "DE", "nace_r2": "C"})
+changed = es.update_csv("inpr_tidy.csv", "sts_inpr_m", {"geo": "DE"}, tidy=True)
+
+# The file-free building block: only the rows missing from what you hold.
+new = es.new_observations(old_frame_or_csv_path, "sts_inpr_m", {"geo": "DE"})
+```
+
+A row is identified by its dimension codes, including `time` and `unit` (in the
+tidy shape: `date`, the dimension columns and `unit`); labels never count. Use the
+same `tidy` setting the extract was made with.
+
+## Parquet
+
+```python
+es.to_parquet("inpr.parquet", "sts_inpr_m", {"geo": "DE"}, tidy=True)
+```
+
+Parquet needs `pyarrow`, which is part of the `pandas` extra.
+
+## Async
+
+`AsyncEurostat` (also `Eurostat.AsyncAPI`) mirrors the read methods over
+`httpx`, with the same arguments and output. `to_dataframes` fetches several
+datasets concurrently, keeping at most `max_concurrency` (default 4) requests in
+flight; failed requests are retried like the sync session (429/5xx, backoff).
+
+```python
+import asyncio
+
+from eurostat_client import AsyncEurostat
+
+
+async def main() -> None:
+    async with AsyncEurostat(max_concurrency=4) as es:
+        frames = await es.to_dataframes(
+            {
+                "sts_inpr_m": {"geo": "DE", "nace_r2": "C"},
+                "prc_hicp_manr": {"geo": "DE"},
+            },
+            tidy=True,
+        )
+
+
+asyncio.run(main())
+```
+
+The sync client has the same `to_dataframes`, fetching one dataset after another.
+
 ## Command line
 
 Filters and other query parameters are flags; a list of codes is written as
@@ -102,10 +203,16 @@ uv run eurostat-client data sts_inpr_m --geo '[DE,FR]' --nace_r2 C --sinceTimePe
 uv run eurostat-client dimensions tran_hv_frmod --geo DE
 uv run eurostat-client categories tran_hv_frmod geo --geo DE
 uv run eurostat-client raw iww_go_qnave --geo DE --sinceTimePeriod 2024
+uv run eurostat-client data sts_inpr_m --geo DE --nace_r2 C --tidy --limit 12
+uv run eurostat-client to-parquet inpr.parquet sts_inpr_m --geo DE --tidy
+uv run eurostat-client update-csv inpr.csv sts_inpr_m --geo DE --nace_r2 C
 uv run python -m eurostat_client --help
 ```
 
-`data` and `categories` print JSON; `dimensions` prints one line per dimension.
+`data` and `categories` print JSON (`data --tidy` prints the tidy table);
+`dimensions` prints one line per dimension. `to-parquet` and `update-csv` take
+the output path first, then the dataset and the same filters as `data`, plus
+`--tidy` and `--labels=False`.
 Pass `--lang fr` before the subcommand for French labels.
 
 ## Logging
@@ -115,7 +222,10 @@ attach a handler. Each request (dataset and query) and its HTTP status with the
 elapsed time go out at `DEBUG`; one summary line per fetch (the number of
 observations) goes out at `INFO`. The API needs no key, so there is nothing to
 redact. Retries of transient errors happen inside `urllib3`, which logs them on
-its own loggers.
+its own loggers. `update_csv` logs what it did at `INFO` (created, already up to
+date, or how many rows it upserted). The async client logs the same lines; its
+retries go out at `DEBUG`, and `httpx` logs each request URL at `INFO` on its
+own logger (nothing secret is in it).
 
 ```python
 import logging

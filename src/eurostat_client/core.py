@@ -11,7 +11,14 @@ the dimensions in ``id``/``size``; this client unravels that index back into eac
 dimension's category, so you get dicts like
 ``{"geo": "DE", "geo_label": "Germany", "time": "2022-Q3", "value": 118.4, ...}``.
 
-Dependencies: requests (required); pandas (optional, for ``to_dataframe()``).
+Opt-in extras on the DataFrame methods: ``tidy=True`` returns the shared tidy
+shape (``date``, dimension columns, ``value``, ``unit``), ``as_polars=True`` a
+polars frame. :meth:`Eurostat.update_csv` keeps a CSV extract current,
+:meth:`Eurostat.to_parquet` writes Parquet, and :class:`AsyncEurostat` fetches
+many datasets concurrently over ``httpx``.
+
+Dependencies: requests and httpx (required); pandas (optional, for the DataFrame
+methods) with pyarrow (for Parquet); polars (optional, for ``as_polars=True``).
 
 Example:
     .. code-block:: python
@@ -26,23 +33,30 @@ Example:
 
 from __future__ import annotations
 
+import asyncio  # Backs the async client's concurrency limit and retry sleeps.
 import json
 import logging  # Reports requests and fetch summaries.
+import re  # Parses Eurostat time codes and snake-cases dimension ids.
 import sys
 import time  # Times each request for the debug log.
+from collections.abc import Mapping
+from datetime import datetime
 from math import prod
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 
+import httpx  # Async HTTP client backing :class:`AsyncEurostat`.
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import AsyncIterator, Iterable, Iterator
 
     import pandas as pd
+    import polars as pl
 
-__all__ = ["BASE", "Eurostat", "build_session", "main"]
+__all__ = ["BASE", "AsyncEurostat", "Eurostat", "build_session", "main"]
 
 BASE = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data"
 
@@ -59,9 +73,43 @@ _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 # stacking duplicates.
 _CLI_HANDLER_FLAG = "_eurostat_client_cli_handler"
 
+# The User-Agent both clients send.
+_USER_AGENT = "eurostat-client/1.0 (+public-data)"
+
+# Retry policy shared by the sync session (urllib3 ``Retry``) and the async
+# client's own retry loop: up to five retries of 429/5xx with exponential backoff.
+_RETRY_TOTAL = 5
+_RETRY_BACKOFF = 0.8
+_RETRY_STATUSES = (429, 500, 502, 503, 504)
+# urllib3 caps a single backoff sleep at two minutes; the async loop does too.
+_RETRY_BACKOFF_MAX = 120.0
+
+# Default number of requests the async client keeps in flight at once.
+_DEFAULT_CONCURRENCY = 4
+
+# Columns of the default (wide-label) frame that hold a measurement rather than
+# identify an observation; everything else except ``<dim>_label`` is the key.
+_MEASURE_COLUMNS = ("value", "flag")
+_LABEL_SUFFIX = "_label"
+
+# The JSON-stat dimension whose code becomes the tidy ``unit`` column, and the
+# time dimension's id when the payload carries no ``role`` block.
+_UNIT_DIM = "unit"
+_TIME_DIM = "time"
+
+# Eurostat time codes: year, semester, quarter, month, ISO week and day, with
+# or without the dash (``2022-Q3`` and ``2022Q3`` both occur).
+_PERIOD_RE = re.compile(
+    r"^(?P<year>\d{4})"
+    r"(?:-?S(?P<semester>[12])"
+    r"|-?Q(?P<quarter>[1-4])"
+    r"|-?W(?P<week>\d{2})"
+    r"|-?M?(?P<month>\d{2})(?:-(?P<day>\d{2}))?)?$"
+)
+
 
 def build_session(
-    user_agent: str = "eurostat-client/1.0 (+public-data)",
+    user_agent: str = _USER_AGENT,
 ) -> requests.Session:
     """
     Build a ``requests`` session with a User-Agent and automatic retries.
@@ -78,9 +126,9 @@ def build_session(
     session = requests.Session()
     session.headers["User-Agent"] = user_agent
     retry = Retry(
-        total=5,
-        backoff_factor=0.8,
-        status_forcelist=(429, 500, 502, 503, 504),
+        total=_RETRY_TOTAL,
+        backoff_factor=_RETRY_BACKOFF,
+        status_forcelist=_RETRY_STATUSES,
         allowed_methods=frozenset({"GET"}),
     )
     adapter = HTTPAdapter(max_retries=retry)
@@ -102,6 +150,10 @@ class Eurostat:
         timeout (int): The per-request timeout in seconds.
         lang (str): The label language (``en``, ``fr`` or ``de``).
     """
+
+    # The async counterpart, also reachable as ``Eurostat.AsyncAPI`` (assigned
+    # below the class definition of :class:`AsyncEurostat`).
+    AsyncAPI: ClassVar[type[AsyncEurostat]]
 
     def __init__(
         self,
@@ -146,10 +198,7 @@ class Eurostat:
         Returns:
             dict[str, Any]: The decoded JSON-stat payload.
         """
-        params: dict[str, Any] = {"format": "JSON", "lang": self.lang}
-        if filters:
-            params.update(filters)
-        params.update(extra)
+        params = _query(self.lang, filters, extra)
         # The API needs no key, so the full query is safe to log. Retries of
         # transient errors happen inside the session's adapter (``urllib3`` logs
         # them on its own loggers), so the elapsed time includes any backoff.
@@ -235,46 +284,724 @@ class Eurostat:
             dict[str, dict[str, Any]]: ``{dim_id: {"label": ..., "categories":
             {code: label}}}``, categories in their API order.
         """
-        payload = self.dataset_json(dataset, filters, **extra)
-        out: dict[str, dict[str, Any]] = {}
-        for dim_id in payload["id"]:
-            dim = payload["dimension"][dim_id]
-            cats = dim["category"]
-            index: dict[str, int] = cats["index"]
-            labels: dict[str, str] = cats.get("label", {})
-            # Order categories by their position in the flattened array.
-            ordered = sorted(index, key=index.__getitem__)
-            out[dim_id] = {
-                "label": dim.get("label", dim_id),
-                "categories": {c: labels.get(c, c) for c in ordered},
-            }
-        return out
+        return _dimensions(self.dataset_json(dataset, filters, **extra))
 
     # ---- optional pandas ----------------------------------------------
 
-    def to_dataframe(
-        self, dataset: str, filters: dict[str, Any] | None = None, **kwargs: Any
+    def _frame(
+        self,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        tidy: bool = False,
+        include_labels: bool = True,
+        **extra: Any,
     ) -> pd.DataFrame:
         """
-        Return the observations as a pandas DataFrame.
+        Fetch a dataset into a pandas DataFrame, default or tidy shape.
+
+        The single place the DataFrame methods (:meth:`to_dataframe`, the
+        writers and the incremental update) fetch through, so they all honour
+        ``tidy`` the same way.
 
         Args:
             dataset (str): The Eurostat dataset code.
             filters (dict[str, Any] | None): Dimension filters.
-            **kwargs (Any): ``include_labels`` and further query parameters.
+            tidy (bool): Return the tidy shape (see :meth:`to_dataframe`).
+            include_labels (bool): Add ``<dim>_label`` columns (default shape
+                only; the tidy shape keeps codes).
+            **extra (Any): Further query parameters.
 
         Returns:
             pd.DataFrame: One row per observation.
-
-        Raises:
-            ImportError: If pandas is not installed.
         """
-        try:
-            import pandas as pd  # Optional dependency, imported on demand.
-        except ImportError as exc:  # pragma: no cover
-            msg = "pandas is required for to_dataframe(); install the 'pandas' extra."
-            raise ImportError(msg) from exc
-        return pd.DataFrame(self.data(dataset, filters, **kwargs))
+        payload = self.dataset_json(dataset, filters, **extra)
+        frame = _payload_frame(payload, tidy=tidy, include_labels=include_labels)
+        _log.info("Fetched %d observations from %s", len(frame), dataset)
+        return frame
+
+    @overload
+    def to_dataframe(
+        self,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        tidy: bool = False,
+        as_polars: Literal[False] = False,
+        **kwargs: Any,
+    ) -> pd.DataFrame: ...
+
+    @overload
+    def to_dataframe(
+        self,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        tidy: bool = False,
+        as_polars: Literal[True],
+        **kwargs: Any,
+    ) -> pl.DataFrame: ...
+
+    def to_dataframe(
+        self,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        tidy: bool = False,
+        as_polars: bool = False,
+        **kwargs: Any,
+    ) -> pd.DataFrame | pl.DataFrame:
+        """
+        Return the observations as a pandas (or polars) DataFrame.
+
+        By default the frame has one column per dimension code, a
+        ``<dim>_label`` column next to each (unless ``include_labels=False``),
+        ``value`` and, when any observation carries one, ``flag``.
+
+        With ``tidy=True`` it has exactly the columns ``date``, the dimension
+        codes, ``value`` and ``unit``, in that order: ``date`` is the start of
+        the period (``2022`` -> 2022-01-01, ``2022-Q3`` -> 2022-07-01,
+        ``2022-S2`` -> 2022-07-01, ``2022-W05`` -> that ISO week's Monday) as a
+        tz-naive ``datetime64[ns]``; every other JSON-stat dimension except
+        ``unit`` becomes a string column named after its (snake-cased) id, e.g.
+        ``freq``, ``geo``, ``nace_r2``; ``value`` is ``float64``; and ``unit`` holds
+        the code of the dataset's ``unit`` dimension (``<NA>`` when it has
+        none). Labels and status flags are dropped. Rows are sorted by the
+        dimension columns, then ``unit``, then ``date``.
+
+        Args:
+            dataset (str): The Eurostat dataset code.
+            filters (dict[str, Any] | None): Dimension filters.
+            tidy (bool): Return the tidy shape described above.
+            as_polars (bool): Return a ``polars.DataFrame`` (needs the
+                ``polars`` extra); works with either shape.
+            **kwargs (Any): ``include_labels`` and further query parameters.
+
+        Returns:
+            pd.DataFrame | pl.DataFrame: One row per observation.
+        """
+        frame = self._frame(dataset, filters, tidy=tidy, **kwargs)
+        return _as_polars(frame) if as_polars else frame
+
+    @overload
+    def to_dataframes(
+        self,
+        datasets: Mapping[str, dict[str, Any] | None] | Iterable[str],
+        *,
+        tidy: bool = False,
+        as_polars: Literal[False] = False,
+        **kwargs: Any,
+    ) -> dict[str, pd.DataFrame]: ...
+
+    @overload
+    def to_dataframes(
+        self,
+        datasets: Mapping[str, dict[str, Any] | None] | Iterable[str],
+        *,
+        tidy: bool = False,
+        as_polars: Literal[True],
+        **kwargs: Any,
+    ) -> dict[str, pl.DataFrame]: ...
+
+    def to_dataframes(
+        self,
+        datasets: Mapping[str, dict[str, Any] | None] | Iterable[str],
+        *,
+        tidy: bool = False,
+        as_polars: bool = False,
+        **kwargs: Any,
+    ) -> dict[str, pd.DataFrame] | dict[str, pl.DataFrame]:
+        """
+        Fetch several datasets, one :meth:`to_dataframe` call each.
+
+        The sync twin of :meth:`AsyncEurostat.to_dataframes`, which fetches the
+        same datasets concurrently.
+
+        Args:
+            datasets (Mapping[str, dict[str, Any] | None] | Iterable[str]):
+                Dataset codes mapped to their filters, or just the codes.
+            tidy (bool): Return the tidy shape (see :meth:`to_dataframe`).
+            as_polars (bool): Return polars frames.
+            **kwargs (Any): ``include_labels`` and query parameters applied to
+                every dataset.
+
+        Returns:
+            dict[str, pd.DataFrame] | dict[str, pl.DataFrame]: One frame per
+            dataset code, in the order given.
+        """
+        frames = {
+            code: self._frame(code, filters, tidy=tidy, **kwargs)
+            for code, filters in _dataset_items(datasets)
+        }
+        if as_polars:
+            return {code: _as_polars(frame) for code, frame in frames.items()}
+        return frames
+
+    # ---- writers and incremental update -------------------------------
+
+    def to_parquet(
+        self,
+        path: str | Path,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Path:
+        """
+        Fetch a dataset and write it to a Parquet file in one step.
+
+        Uses pandas' ``pyarrow`` engine (part of the ``pandas`` extra).
+
+        Args:
+            path (str | Path): Destination ``.parquet`` path.
+            dataset (str): The Eurostat dataset code.
+            filters (dict[str, Any] | None): Dimension filters.
+            **kwargs (Any): Forwarded to :meth:`to_dataframe` (``tidy``,
+                ``include_labels`` and query parameters).
+
+        Returns:
+            Path: The path that was written.
+        """
+        frame = self._frame(dataset, filters, **kwargs)
+        path = Path(path)
+        frame.to_parquet(path, index=False)
+        _log.info("Wrote %d rows to %s", len(frame), path)
+        return path
+
+    def new_observations(
+        self,
+        existing: pd.DataFrame | str | Path,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        include_revisions: bool = True,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
+        """
+        Fetch only the observations missing from an already-extracted set.
+
+        Given what has already been pulled (a DataFrame, or the path of a CSV
+        written by :meth:`update_csv` or ``to_dataframe(...).to_csv``), this
+        fetches the dataset again and returns only the rows not held yet. With
+        ``include_revisions`` (the default) it also returns rows whose value or
+        flag Eurostat has since revised.
+
+        A row is identified by its dimension codes (including ``time`` and
+        ``unit``); in the tidy shape by ``date``, the dimension columns and
+        ``unit``. Labels never count, so a relabelled category is not "new".
+        Pass the same ``tidy`` setting the extract was made with.
+
+        Args:
+            existing (pd.DataFrame | str | Path): The prior extract, as a
+                DataFrame or a CSV path (a missing file counts as empty).
+            dataset (str): The Eurostat dataset code.
+            filters (dict[str, Any] | None): Dimension filters.
+            include_revisions (bool): Also return revised observations.
+            **kwargs (Any): Forwarded to :meth:`to_dataframe` (``tidy``,
+                ``include_labels`` and query parameters).
+
+        Returns:
+            pd.DataFrame: The new (and revised) rows, in the fetched shape;
+            empty when ``existing`` is up to date.
+        """
+        fresh = self._frame(dataset, filters, **kwargs)
+        prior = _read_existing(existing, fresh)
+        new = _select_new(
+            fresh,
+            prior,
+            _key_columns(fresh),
+            include_revisions=include_revisions,
+        )
+        _log.info(
+            "%s: %d new/revised rows versus the existing extract", dataset, len(new)
+        )
+        return new
+
+    def update_csv(
+        self,
+        path: str | Path,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> pd.DataFrame:
+        """
+        Incrementally update a CSV extract with new and revised observations.
+
+        On the first run (the file does not exist yet) this writes the full
+        extract and returns it. Later runs read the CSV, fetch the dataset
+        again and upsert on the row key (see :meth:`new_observations`): new
+        observations are appended, revised values and flags overwrite the old
+        ones, and rows no longer in the fresh pull (e.g. outside a moving
+        ``sinceTimePeriod`` window) are kept. If nothing changed the file is
+        left untouched.
+
+        Args:
+            path (str | Path): The CSV to create or update in place.
+            dataset (str): The Eurostat dataset code.
+            filters (dict[str, Any] | None): Dimension filters.
+            **kwargs (Any): Forwarded to :meth:`to_dataframe` (``tidy``,
+                ``include_labels`` and query parameters).
+
+        Returns:
+            pd.DataFrame: The rows that were added or revised; empty when the
+            file was already up to date.
+        """
+        path = Path(path)
+        fresh = self._frame(dataset, filters, **kwargs)
+        return _update_csv(path, fresh)
+
+
+def _query(
+    lang: str, filters: dict[str, Any] | None, extra: dict[str, Any]
+) -> dict[str, Any]:
+    """
+    Build the query parameters of a dataset request.
+
+    Shared by the sync and async clients so both send identical queries:
+    ``format=JSON`` and the label language, then the dimension filters, then
+    any extra parameter (which may override ``lang``).
+
+    Args:
+        lang (str): The client's label language.
+        filters (dict[str, Any] | None): Dimension filters.
+        extra (dict[str, Any]): Further query parameters.
+
+    Returns:
+        dict[str, Any]: The query parameters.
+    """
+    params: dict[str, Any] = {"format": "JSON", "lang": lang}
+    if filters:
+        params.update(filters)
+    params.update(extra)
+    return params
+
+
+def _dimensions(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """
+    Describe a JSON-stat payload's dimensions, in order.
+
+    Args:
+        payload (dict[str, Any]): The JSON-stat payload.
+
+    Returns:
+        dict[str, dict[str, Any]]: ``{dim_id: {"label": ..., "categories":
+        {code: label}}}``, categories in their API order.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for dim_id in payload["id"]:
+        dim = payload["dimension"][dim_id]
+        cats = dim["category"]
+        index: dict[str, int] = cats["index"]
+        labels: dict[str, str] = cats.get("label", {})
+        # Order categories by their position in the flattened array.
+        ordered = sorted(index, key=index.__getitem__)
+        out[dim_id] = {
+            "label": dim.get("label", dim_id),
+            "categories": {c: labels.get(c, c) for c in ordered},
+        }
+    return out
+
+
+def _dataset_items(
+    datasets: Mapping[str, dict[str, Any] | None] | Iterable[str],
+) -> list[tuple[str, dict[str, Any] | None]]:
+    """
+    Normalise a multi-dataset request into ``(code, filters)`` pairs.
+
+    Args:
+        datasets (Mapping[str, dict[str, Any] | None] | Iterable[str]): Codes
+            mapped to filters, or bare codes (no filters).
+
+    Returns:
+        list[tuple[str, dict[str, Any] | None]]: The pairs, in the order given.
+    """
+    if isinstance(datasets, Mapping):
+        return list(datasets.items())
+    return [(code, None) for code in datasets]
+
+
+# --------------------------------------------------------------------------- #
+# Tidy and polars output
+# --------------------------------------------------------------------------- #
+
+
+def _time_dim(payload: dict[str, Any]) -> str:
+    """
+    Return the id of a payload's time dimension.
+
+    JSON-stat names it in ``role.time``; Eurostat calls it ``time``, which is the
+    fallback when the payload has no ``role`` block.
+
+    Args:
+        payload (dict[str, Any]): The JSON-stat payload.
+
+    Returns:
+        str: The time dimension's id.
+    """
+    role = payload.get("role") or {}
+    times = role.get("time") or [_TIME_DIM]
+    return str(times[0])
+
+
+def _snake(name: str) -> str:
+    """
+    Turn a dimension id into a snake_case column name.
+
+    Eurostat ids are already lower snake case (``nace_r2``, ``s_adj``); this
+    only guards against camel case and stray characters.
+
+    Args:
+        name (str): The dimension id.
+
+    Returns:
+        str: The snake_case name.
+    """
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)
+    return re.sub(r"[^0-9a-z]+", "_", spaced.lower()).strip("_")
+
+
+def _period_start(code: object) -> datetime | None:
+    """
+    Parse a Eurostat time code into the start of its period.
+
+    Handles years (``2022``), semesters (``2022-S2``), quarters (``2022-Q3``),
+    months (``2022-03``, ``2022M03``), ISO weeks (``2022-W05``, the Monday) and
+    days (``2022-03-15``).
+
+    Args:
+        code (object): The time code.
+
+    Returns:
+        datetime | None: The period's first instant, or ``None`` when the code
+        is not recognised.
+    """
+    match = _PERIOD_RE.match(str(code).strip())
+    if match is None:
+        return None
+    parts = match.groupdict()
+    year = int(parts["year"])
+    try:
+        if parts["semester"]:
+            return datetime(year, 6 * int(parts["semester"]) - 5, 1)  # ruff: ignore[call-datetime-without-tzinfo] - tz-naive by design
+        if parts["quarter"]:
+            return datetime(year, 3 * int(parts["quarter"]) - 2, 1)  # ruff: ignore[call-datetime-without-tzinfo] - tz-naive by design
+        if parts["week"]:
+            return datetime.fromisocalendar(year, int(parts["week"]), 1)
+        month = int(parts["month"] or 1)
+        day = int(parts["day"] or 1)
+        return datetime(year, month, day)  # ruff: ignore[call-datetime-without-tzinfo] - tz-naive by design
+    except ValueError:
+        # A well-formed but impossible code (month 13, week 54) is no date.
+        return None
+
+
+def _to_tidy(
+    rows: list[dict[str, Any]], dims: list[str], time_dim: str
+) -> pd.DataFrame:
+    """
+    Build the tidy frame (``date``, dimensions, ``value``, ``unit``).
+
+    Shared by the sync and async clients. See :meth:`Eurostat.to_dataframe` for
+    the shape.
+
+    Args:
+        rows (list[dict[str, Any]]): Observations from :func:`_tidy` (codes).
+        dims (list[str]): The payload's dimension ids, in order.
+        time_dim (str): The time dimension's id (it becomes ``date``).
+
+    Returns:
+        pd.DataFrame: The tidy, sorted frame.
+    """
+    import pandas as pd
+
+    dim_ids = [d for d in dims if d not in {time_dim, _UNIT_DIM}]
+    names = [_snake(d) for d in dim_ids]
+    dates = pd.Series([_period_start(r.get(time_dim)) for r in rows], dtype=object)
+    data: dict[str, pd.Series] = {
+        "date": pd.to_datetime(dates).astype("datetime64[ns]"),
+    }
+    for dim_id, name in zip(dim_ids, names, strict=True):
+        data[name] = pd.Series([r.get(dim_id) for r in rows], dtype=pd.StringDtype())
+    values = pd.Series([r.get("value") for r in rows], dtype=object)
+    data["value"] = pd.to_numeric(values, errors="coerce").astype("float64")
+    data["unit"] = pd.Series([r.get(_UNIT_DIM) for r in rows], dtype=pd.StringDtype())
+    frame = pd.DataFrame(data)
+    # Sorted by the series identity (dimensions, then unit), then time.
+    return frame.sort_values([*names, "unit", "date"], kind="stable").reset_index(
+        drop=True
+    )
+
+
+def _payload_frame(
+    payload: dict[str, Any], *, tidy: bool, include_labels: bool
+) -> pd.DataFrame:
+    """
+    Turn a JSON-stat payload into the default or the tidy DataFrame.
+
+    Args:
+        payload (dict[str, Any]): The JSON-stat payload.
+        tidy (bool): Build the tidy shape instead of the default one.
+        include_labels (bool): Add ``<dim>_label`` columns (default shape).
+
+    Returns:
+        pd.DataFrame: One row per observation.
+
+    Raises:
+        ImportError: If pandas is not installed.
+    """
+    try:
+        import pandas as pd  # Optional dependency, imported on demand.
+    except ImportError as exc:  # pragma: no cover
+        msg = "pandas is required for to_dataframe(); install the 'pandas' extra."
+        raise ImportError(msg) from exc
+    if tidy:
+        rows = list(_tidy(payload, include_labels=False))
+        return _to_tidy(rows, list(payload["id"]), _time_dim(payload))
+    return pd.DataFrame(list(_tidy(payload, include_labels=include_labels)))
+
+
+def _as_polars(frame: pd.DataFrame) -> pl.DataFrame:
+    """
+    Convert a pandas frame to polars, with a clear error if polars is missing.
+
+    Args:
+        frame (pd.DataFrame): The frame to convert.
+
+    Returns:
+        pl.DataFrame: The same data as a polars frame.
+
+    Raises:
+        ImportError: If polars is not installed.
+    """
+    try:
+        import polars as pl  # Optional dependency, imported on demand.
+    except ImportError as exc:
+        msg = 'polars is not installed; install it with pip install "eurostat-api[polars]"'
+        raise ImportError(msg) from exc
+    return pl.from_pandas(frame)
+
+
+# --------------------------------------------------------------------------- #
+# Incremental update (update_csv / new_observations)
+# --------------------------------------------------------------------------- #
+
+
+def _key_columns(frame: pd.DataFrame) -> list[str]:
+    """
+    Return the columns that identify an observation.
+
+    Every column except the measurements (``value``, ``flag``) and the
+    ``<dim>_label`` columns: in the default shape the dimension codes (with
+    ``time`` and ``unit``), in the tidy shape ``date``, the dimensions and
+    ``unit``. ``unit`` is a real JSON-stat dimension in Eurostat (one dataset
+    can hold the same series in several units), so it is part of the key.
+
+    Args:
+        frame (pd.DataFrame): A fetched frame.
+
+    Returns:
+        list[str]: The key columns, in frame order.
+    """
+    return [
+        str(c)
+        for c in frame.columns
+        if c not in _MEASURE_COLUMNS and not str(c).endswith(_LABEL_SUFFIX)
+    ]
+
+
+def _key_strings(series: pd.Series) -> pd.Series:
+    """
+    Render a column as comparable strings, ``""`` for a missing value.
+
+    A CSV round trip changes dtypes (``"2020"`` comes back as an integer, a
+    date as text, ``<NA>`` as ``NaN``), so keys are compared as text.
+
+    Args:
+        series (pd.Series): The column.
+
+    Returns:
+        pd.Series: The values as strings.
+    """
+    return series.astype(str).mask(series.isna(), "")
+
+
+def _unchanged(current: pd.Series, previous: pd.Series) -> pd.Series:
+    """
+    Flag the positions where a measurement did not change.
+
+    Numbers compare numerically (so ``10`` equals ``10.0`` after a CSV round
+    trip), anything else as text; two missing values count as unchanged.
+
+    Args:
+        current (pd.Series): The freshly fetched values.
+        previous (pd.Series): The stored values, aligned with ``current``.
+
+    Returns:
+        pd.Series: ``True`` where the value is unchanged.
+    """
+    import pandas as pd
+
+    cur_num = pd.to_numeric(current, errors="coerce")
+    prev_num = pd.to_numeric(previous, errors="coerce")
+    numeric = (cur_num.notna() & prev_num.notna()).astype(bool)
+    both_missing = (current.isna() & previous.isna()).astype(bool)
+    same_number = numeric & (cur_num == prev_num).fillna(value=False).astype(bool)
+    texts = (current.notna() & previous.notna()).astype(bool) & ~numeric
+    same_text = texts & (_key_strings(current) == _key_strings(previous))
+    return both_missing | same_number | same_text
+
+
+def _read_existing(
+    existing: pd.DataFrame | str | Path, fresh: pd.DataFrame
+) -> pd.DataFrame:
+    """
+    Load a prior extract into a frame comparable with ``fresh``.
+
+    A CSV is read as text (so codes such as ``"01"`` or ``"NA"`` survive), then
+    the columns that are numeric or datetime in ``fresh`` are converted back. A
+    DataFrame is copied; a missing file counts as an empty extract.
+
+    Args:
+        existing (pd.DataFrame | str | Path): The prior extract or a CSV path.
+        fresh (pd.DataFrame): The freshly fetched frame (its dtypes guide the
+            conversion).
+
+    Returns:
+        pd.DataFrame: The prior extract.
+    """
+    import pandas as pd
+
+    if not isinstance(existing, (str, Path)):
+        return existing.copy()
+    path = Path(existing)
+    if not path.exists():
+        return fresh.iloc[0:0]
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False, na_values=[""])
+    for col in fresh.columns:
+        if col not in frame.columns:
+            continue
+        if pd.api.types.is_datetime64_any_dtype(fresh[col]):
+            frame[col] = pd.to_datetime(frame[col]).astype("datetime64[ns]")
+        elif pd.api.types.is_numeric_dtype(fresh[col]):
+            frame[col] = pd.to_numeric(frame[col], errors="coerce")
+    return frame
+
+
+def _select_new(
+    fresh: pd.DataFrame,
+    existing: pd.DataFrame,
+    key_cols: list[str],
+    *,
+    include_revisions: bool = True,
+) -> pd.DataFrame:
+    """
+    Return the rows of ``fresh`` that are new (or revised) versus ``existing``.
+
+    A fresh row is new when its key is absent from ``existing``; with
+    ``include_revisions`` it is also selected when its key exists but a
+    measurement (``value``, ``flag``) differs.
+
+    Args:
+        fresh (pd.DataFrame): The freshly fetched frame.
+        existing (pd.DataFrame): The prior extract.
+        key_cols (list[str]): The identifying columns.
+        include_revisions (bool): Also select revised rows.
+
+    Returns:
+        pd.DataFrame: The selected rows of ``fresh`` (fresh index dropped).
+    """
+    import pandas as pd
+
+    fresh = fresh.reset_index(drop=True)
+    # No history, or a prior extract of another shape: everything is new.
+    if existing.empty or any(c not in existing.columns for c in key_cols):
+        return fresh
+    # A measure missing on one side (``flag`` disappears once no observation
+    # is flagged any more) compares as all-missing there.
+    measures = [c for c in _MEASURE_COLUMNS if c in fresh or c in existing]
+    left = pd.DataFrame({c: _key_strings(fresh[c]) for c in key_cols})
+    prior = existing.reset_index(drop=True)
+    right = pd.DataFrame({c: _key_strings(prior[c]) for c in key_cols})
+    for col in measures:
+        right[f"_prev_{col}"] = prior.get(col)
+    right = right.drop_duplicates(subset=key_cols, keep="last")
+    # A left join keeps fresh's row order and count (the right side is unique).
+    merged = left.merge(right, on=key_cols, how="left", indicator=True)
+    matched = (merged["_merge"] == "both").to_numpy(dtype=bool)
+    selected = ~matched
+    if include_revisions:
+        for col in measures:
+            current = (
+                fresh[col]
+                if col in fresh
+                else pd.Series(None, index=fresh.index, dtype=object)
+            )
+            same = _unchanged(current, merged[f"_prev_{col}"])
+            selected |= matched & ~same.to_numpy(dtype=bool)
+    return fresh[selected].reset_index(drop=True)
+
+
+def _upsert(
+    existing: pd.DataFrame, fresh: pd.DataFrame, key_cols: list[str]
+) -> pd.DataFrame:
+    """
+    Merge a fresh pull into a prior extract, fresh rows winning on a key clash.
+
+    History absent from ``fresh`` is kept. The result is sorted by the key
+    (with ``date`` last, so each series reads in time order).
+
+    Args:
+        existing (pd.DataFrame): The prior extract.
+        fresh (pd.DataFrame): The freshly fetched frame.
+        key_cols (list[str]): The identifying columns.
+
+    Returns:
+        pd.DataFrame: The combined extract.
+    """
+    import pandas as pd
+
+    frames = [f for f in (existing, fresh) if not f.empty]
+    combined = pd.concat(frames, ignore_index=True)
+    keys = pd.DataFrame({c: _key_strings(combined[c]) for c in key_cols})
+    keep = ~keys.duplicated(subset=key_cols, keep="last").to_numpy(dtype=bool)
+    combined, keys = combined[keep], keys[keep]
+    # Sort on the text keys: a column can mix the CSV's text and fresh numbers.
+    order = [c for c in key_cols if c != "date"] + [c for c in key_cols if c == "date"]
+    index = keys.sort_values(order, kind="stable").index
+    return combined.loc[index].reset_index(drop=True)
+
+
+def _update_csv(path: Path, fresh: pd.DataFrame) -> pd.DataFrame:
+    """
+    Create or upsert a CSV extract from a fresh pull (see ``update_csv``).
+
+    Args:
+        path (Path): The CSV to create or update.
+        fresh (pd.DataFrame): The freshly fetched frame.
+
+    Returns:
+        pd.DataFrame: The new or revised rows (all of ``fresh`` on the first
+        run); empty when the file was already up to date.
+    """
+    # First run: nothing on disk yet, so write the whole extract.
+    if not path.exists():
+        fresh.to_csv(path, index=False)
+        _log.info("Created %s with %d rows", path, len(fresh))
+        return fresh
+    existing = _read_existing(path, fresh)
+    key_cols = _key_columns(fresh)
+    changed = _select_new(fresh, existing, key_cols)
+    if changed.empty:
+        _log.info("%s is already up to date", path)
+        return changed
+    combined = _upsert(existing, fresh, key_cols)
+    combined.to_csv(path, index=False)
+    _log.info(
+        "Upserted %d new/revised rows into %s (%d rows total)",
+        len(changed),
+        path,
+        len(combined),
+    )
+    return changed
 
 
 def _tidy(payload: dict[str, Any], *, include_labels: bool) -> Iterator[dict[str, Any]]:
@@ -326,6 +1053,413 @@ def _tidy(payload: dict[str, Any], *, include_labels: bool) -> Iterator[dict[str
         if flag:
             row["flag"] = flag
         yield row
+
+
+# --------------------------------------------------------------------------- #
+# Async client
+# --------------------------------------------------------------------------- #
+
+
+def _retry_delay(attempt: int, resp: httpx.Response | None) -> float:
+    """
+    Return how long to wait before retry number ``attempt`` (1-based).
+
+    Mirrors urllib3's ``Retry`` as configured by :func:`build_session`: a
+    numeric ``Retry-After`` header (on 429/503) wins; otherwise the first retry
+    is immediate and later ones back off exponentially,
+    ``0.8 * 2 ** (attempt - 1)`` seconds, capped at two minutes.
+
+    Args:
+        attempt (int): The retry about to be made, starting at 1.
+        resp (httpx.Response | None): The failed response, or ``None`` after a
+            transport error.
+
+    Returns:
+        float: The delay in seconds.
+    """
+    if resp is not None and resp.status_code in {429, 503}:
+        header = resp.headers.get("Retry-After", "").strip()
+        if header.isdigit():
+            return float(header)
+    if attempt <= 1:
+        return 0.0
+    return min(_RETRY_BACKOFF * 2.0 ** (attempt - 1), _RETRY_BACKOFF_MAX)
+
+
+class AsyncEurostat:
+    """
+    Async counterpart of :class:`Eurostat`, backed by ``httpx.AsyncClient``.
+
+    Mirrors the read surface of :class:`Eurostat` (:meth:`dataset_json`,
+    :meth:`iter_data`, :meth:`data`, :meth:`dimensions`, :meth:`to_dataframe`
+    with ``tidy`` / ``as_polars``, and :meth:`to_dataframes`) with the same
+    arguments and output, but every network method is a coroutine. At most
+    ``max_concurrency`` requests are in flight at once, so
+    :meth:`to_dataframes` (or your own ``asyncio.gather``) fetches many datasets
+    concurrently without flooding the API. Transient failures (HTTP 429 and
+    5xx, connection errors) are retried with the sync session's policy.
+
+    The sync client has no disk cache and no throttle, so neither has this one.
+    The API needs no key, so there is nothing to redact from ``httpx``'s INFO
+    request log lines.
+
+    Use it as an async context manager so the HTTP client is closed (or call
+    :meth:`aclose`)::
+
+        async with AsyncEurostat() as es:
+            frames = await es.to_dataframes(
+                {"sts_inpr_m": {"geo": "DE"}, "prc_hicp_manr": {"geo": "DE"}},
+                tidy=True,
+            )
+
+    It is also reachable as :attr:`Eurostat.AsyncAPI`.
+
+    Attributes:
+        base (str): The dissemination API data endpoint, without trailing slash.
+        timeout (float): The per-request timeout in seconds.
+        lang (str): The label language (``en``, ``fr`` or ``de``).
+        max_concurrency (int): The most requests in flight at once.
+    """
+
+    def __init__(  # ruff: ignore[too-many-arguments] - mirrors Eurostat's constructor plus keyword-only async knobs
+        self,
+        base: str = BASE,
+        client: httpx.AsyncClient | None = None,
+        timeout: float = 90,
+        lang: str = "en",
+        *,
+        max_concurrency: int = _DEFAULT_CONCURRENCY,
+        user_agent: str = _USER_AGENT,
+    ) -> None:
+        """
+        Create an async client.
+
+        Args:
+            base (str): The data endpoint URL; a trailing slash is stripped.
+            client (httpx.AsyncClient | None): A client to reuse (never closed
+                by this object); by default one is created on first use and
+                closed by :meth:`aclose`.
+            timeout (float): The per-request timeout in seconds.
+            lang (str): The label language sent as the ``lang`` parameter.
+            max_concurrency (int): The most requests in flight at once.
+            user_agent (str): The ``User-Agent`` of a client created here.
+
+        Raises:
+            ValueError: If ``max_concurrency`` is not positive.
+        """
+        if max_concurrency < 1:
+            msg = f"max_concurrency must be at least 1, got {max_concurrency}."
+            raise ValueError(msg)
+        self.base = base.rstrip("/")
+        self.timeout = timeout
+        self.lang = lang
+        self.max_concurrency = max_concurrency
+        self._user_agent = user_agent
+        # A caller-supplied client is never closed by us; a lazily created one is.
+        self._client = client
+        self._owns_client = client is None
+        self._semaphore = asyncio.Semaphore(max_concurrency)
+
+    async def __aenter__(self) -> AsyncEurostat:  # ruff: ignore[non-self-return-type] - concrete class is fine
+        """
+        Enter the async context.
+
+        Returns:
+            AsyncEurostat: This client, unchanged.
+        """
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        """Close the owned HTTP client when leaving the context."""
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP client if this instance created it."""
+        if self._owns_client and self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+    def _http(self) -> httpx.AsyncClient:
+        """
+        Return the HTTP client, creating (and owning) one on first use.
+
+        Returns:
+            httpx.AsyncClient: The client every request goes through.
+        """
+        if self._client is None:
+            self._client = httpx.AsyncClient(headers={"User-Agent": self._user_agent})
+            self._owns_client = True
+        return self._client
+
+    async def _get(self, url: str, params: dict[str, Any]) -> httpx.Response:
+        """
+        GET a URL, retrying 429/5xx responses and transport errors.
+
+        Args:
+            url (str): The resource URL.
+            params (dict[str, Any]): Query parameters (lists become repeated
+                keys).
+
+        Returns:
+            httpx.Response: The final response, not yet checked for an error
+            status.
+
+        Raises:
+            httpx.TransportError: If the request still fails at the transport
+                level after the last retry.
+        """
+        client = self._http()
+        attempt = 0
+        while True:
+            resp: httpx.Response | None
+            try:
+                resp = await client.get(url, params=params, timeout=self.timeout)
+            except httpx.TransportError:
+                if attempt >= _RETRY_TOTAL:
+                    raise
+                resp = None
+            else:
+                if resp.status_code not in _RETRY_STATUSES or attempt >= _RETRY_TOTAL:
+                    return resp
+            attempt += 1
+            delay = _retry_delay(attempt, resp)
+            _log.debug(
+                "Retry %d/%d for %s in %.2fs (%s)",
+                attempt,
+                _RETRY_TOTAL,
+                url,
+                delay,
+                "transport error" if resp is None else f"HTTP {resp.status_code}",
+            )
+            await asyncio.sleep(delay)
+
+    async def dataset_json(
+        self, dataset: str, filters: dict[str, Any] | None = None, **extra: Any
+    ) -> dict[str, Any]:
+        """
+        Fetch the raw JSON-stat payload (async :meth:`Eurostat.dataset_json`).
+
+        Args:
+            dataset (str): The Eurostat dataset code, e.g. ``iww_go_qnave``.
+            filters (dict[str, Any] | None): Dimension filters.
+            **extra (Any): Further query parameters.
+
+        Returns:
+            dict[str, Any]: The decoded JSON-stat payload.
+        """
+        params = _query(self.lang, filters, extra)
+        async with self._semaphore:
+            _log.debug("GET %s %s", dataset, params)
+            started = time.monotonic()
+            resp = await self._get(f"{self.base}/{dataset}", params)
+            _log.debug(
+                "HTTP %s for %s in %.2fs",
+                resp.status_code,
+                dataset,
+                time.monotonic() - started,
+            )
+        # Raises httpx.HTTPStatusError for 4xx/5xx responses.
+        resp.raise_for_status()
+        payload: dict[str, Any] = resp.json()
+        return payload
+
+    async def iter_data(
+        self,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        include_labels: bool = True,
+        **extra: Any,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """
+        Yield one tidy dict per observation (async :meth:`Eurostat.iter_data`).
+
+        Args:
+            dataset (str): The Eurostat dataset code.
+            filters (dict[str, Any] | None): Dimension filters.
+            include_labels (bool): Add a ``<dim>_label`` field next to each code.
+            **extra (Any): Further query parameters.
+
+        Yields:
+            dict[str, Any]: One observation.
+        """
+        payload = await self.dataset_json(dataset, filters, **extra)
+        count = 0
+        for row in _tidy(payload, include_labels=include_labels):
+            count += 1
+            yield row
+        _log.info("Fetched %d observations from %s", count, dataset)
+
+    async def data(
+        self, dataset: str, filters: dict[str, Any] | None = None, **kwargs: Any
+    ) -> list[dict[str, Any]]:
+        """
+        Return all observations as a list (async :meth:`Eurostat.data`).
+
+        Args:
+            dataset (str): The Eurostat dataset code.
+            filters (dict[str, Any] | None): Dimension filters.
+            **kwargs (Any): ``include_labels`` and further query parameters.
+
+        Returns:
+            list[dict[str, Any]]: The tidy observations.
+        """
+        return [row async for row in self.iter_data(dataset, filters, **kwargs)]
+
+    async def dimensions(
+        self, dataset: str, filters: dict[str, Any] | None = None, **extra: Any
+    ) -> dict[str, dict[str, Any]]:
+        """
+        Describe the dataset's dimensions (async :meth:`Eurostat.dimensions`).
+
+        Args:
+            dataset (str): The Eurostat dataset code.
+            filters (dict[str, Any] | None): Dimension filters.
+            **extra (Any): Further query parameters.
+
+        Returns:
+            dict[str, dict[str, Any]]: ``{dim_id: {"label": ..., "categories":
+            {code: label}}}``.
+        """
+        return _dimensions(await self.dataset_json(dataset, filters, **extra))
+
+    async def _frame(
+        self,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        tidy: bool = False,
+        include_labels: bool = True,
+        **extra: Any,
+    ) -> pd.DataFrame:
+        """
+        Fetch a dataset into a pandas DataFrame (async :meth:`Eurostat._frame`).
+
+        Args:
+            dataset (str): The Eurostat dataset code.
+            filters (dict[str, Any] | None): Dimension filters.
+            tidy (bool): Return the tidy shape.
+            include_labels (bool): Add ``<dim>_label`` columns (default shape).
+            **extra (Any): Further query parameters.
+
+        Returns:
+            pd.DataFrame: One row per observation.
+        """
+        payload = await self.dataset_json(dataset, filters, **extra)
+        frame = _payload_frame(payload, tidy=tidy, include_labels=include_labels)
+        _log.info("Fetched %d observations from %s", len(frame), dataset)
+        return frame
+
+    @overload
+    async def to_dataframe(
+        self,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        tidy: bool = False,
+        as_polars: Literal[False] = False,
+        **kwargs: Any,
+    ) -> pd.DataFrame: ...
+
+    @overload
+    async def to_dataframe(
+        self,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        tidy: bool = False,
+        as_polars: Literal[True],
+        **kwargs: Any,
+    ) -> pl.DataFrame: ...
+
+    async def to_dataframe(
+        self,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        *,
+        tidy: bool = False,
+        as_polars: bool = False,
+        **kwargs: Any,
+    ) -> pd.DataFrame | pl.DataFrame:
+        """
+        Return the observations as a DataFrame (async :meth:`Eurostat.to_dataframe`).
+
+        Args:
+            dataset (str): The Eurostat dataset code.
+            filters (dict[str, Any] | None): Dimension filters.
+            tidy (bool): Return the tidy shape (``date``, dimensions, ``value``,
+                ``unit``).
+            as_polars (bool): Return a ``polars.DataFrame``.
+            **kwargs (Any): ``include_labels`` and further query parameters.
+
+        Returns:
+            pd.DataFrame | pl.DataFrame: One row per observation, identical to
+            the sync client's.
+        """
+        frame = await self._frame(dataset, filters, tidy=tidy, **kwargs)
+        return _as_polars(frame) if as_polars else frame
+
+    @overload
+    async def to_dataframes(
+        self,
+        datasets: Mapping[str, dict[str, Any] | None] | Iterable[str],
+        *,
+        tidy: bool = False,
+        as_polars: Literal[False] = False,
+        **kwargs: Any,
+    ) -> dict[str, pd.DataFrame]: ...
+
+    @overload
+    async def to_dataframes(
+        self,
+        datasets: Mapping[str, dict[str, Any] | None] | Iterable[str],
+        *,
+        tidy: bool = False,
+        as_polars: Literal[True],
+        **kwargs: Any,
+    ) -> dict[str, pl.DataFrame]: ...
+
+    async def to_dataframes(
+        self,
+        datasets: Mapping[str, dict[str, Any] | None] | Iterable[str],
+        *,
+        tidy: bool = False,
+        as_polars: bool = False,
+        **kwargs: Any,
+    ) -> dict[str, pd.DataFrame] | dict[str, pl.DataFrame]:
+        """
+        Fetch several datasets concurrently (async :meth:`Eurostat.to_dataframes`).
+
+        All requests are started at once and the ``max_concurrency`` limit
+        keeps at most that many in flight.
+
+        Args:
+            datasets (Mapping[str, dict[str, Any] | None] | Iterable[str]):
+                Dataset codes mapped to their filters, or just the codes.
+            tidy (bool): Return the tidy shape.
+            as_polars (bool): Return polars frames.
+            **kwargs (Any): ``include_labels`` and query parameters applied to
+                every dataset.
+
+        Returns:
+            dict[str, pd.DataFrame] | dict[str, pl.DataFrame]: One frame per
+            dataset code, in the order given.
+        """
+        items = _dataset_items(datasets)
+        results = await asyncio.gather(
+            *(
+                self._frame(code, filters, tidy=tidy, **kwargs)
+                for code, filters in items
+            )
+        )
+        frames = {code: frame for (code, _), frame in zip(items, results, strict=True)}
+        if as_polars:
+            return {code: _as_polars(frame) for code, frame in frames.items()}
+        return frames
+
+
+# The async client is also reachable as ``Eurostat.AsyncAPI`` (as in eia-api).
+Eurostat.AsyncAPI = AsyncEurostat
 
 
 # --------------------------------------------------------------------------- #
@@ -467,21 +1601,32 @@ class _Cli:
         *,
         limit: int | None = None,
         labels: bool = True,
+        tidy: bool = False,
         **params: Any,
     ) -> str:
         """
-        Print a dataset's tidy observations as JSON.
+        Print a dataset's observations as JSON (or, with ``--tidy``, a table).
 
         Args:
             dataset (str): The Eurostat dataset code, e.g. ``iww_go_qnave``.
             limit (int | None): Print only the first ``limit`` observations.
             labels (bool): Include a ``<dim>_label`` field next to each code.
+            tidy (bool): Print the tidy table (``date``, dimension columns,
+                ``value``, ``unit``) instead of JSON rows; ``labels`` is ignored.
             **params (Any): Dimension filters and query parameters
                 (e.g. ``--geo DE --sinceTimePeriod 2020``).
 
         Returns:
-            str: The observations as a JSON array.
+            str: The observations as a JSON array, or the tidy table as text.
         """
+        if tidy:
+            # Annotated: with **params mypy cannot pick the as_polars overload.
+            frame: pd.DataFrame = self._es.to_dataframe(
+                dataset, None, tidy=True, **params
+            )
+            if limit is not None:
+                frame = frame.head(limit)
+            return frame.to_string(index=False)
         rows = self._es.data(dataset, None, include_labels=labels, **params)
         if limit is not None:
             rows = rows[:limit]
@@ -540,6 +1685,60 @@ class _Cli:
             self._es.dataset_json(dataset, None, **params), indent=2, ensure_ascii=False
         )
 
+    def to_parquet(
+        self,
+        path: str,
+        dataset: str,
+        *,
+        labels: bool = True,
+        tidy: bool = False,
+        **params: Any,
+    ) -> str:
+        """
+        Write a dataset to a Parquet file and report where it went.
+
+        Args:
+            path (str): Destination ``.parquet`` path.
+            dataset (str): The Eurostat dataset code.
+            labels (bool): Include ``<dim>_label`` columns (default shape).
+            tidy (bool): Write the tidy shape.
+            **params (Any): Dimension filters and query parameters.
+
+        Returns:
+            str: A status line naming the file written.
+        """
+        written = self._es.to_parquet(
+            str(path), dataset, None, tidy=tidy, include_labels=labels, **params
+        )
+        return f"Wrote {written}"
+
+    def update_csv(
+        self,
+        path: str,
+        dataset: str,
+        *,
+        labels: bool = True,
+        tidy: bool = False,
+        **params: Any,
+    ) -> str:
+        """
+        Create or incrementally update a CSV extract and report the row count.
+
+        Args:
+            path (str): The CSV to create or update.
+            dataset (str): The Eurostat dataset code.
+            labels (bool): Include ``<dim>_label`` columns (default shape).
+            tidy (bool): Keep the extract in the tidy shape.
+            **params (Any): Dimension filters and query parameters.
+
+        Returns:
+            str: A status line with the number of rows added or revised.
+        """
+        changed = self._es.update_csv(
+            str(path), dataset, None, tidy=tidy, include_labels=labels, **params
+        )
+        return f"Wrote {len(changed):,} new/revised rows -> {path}"
+
 
 def main() -> None:
     """
@@ -550,6 +1749,8 @@ def main() -> None:
         eurostat-client data iww_go_qnave --geo DE --freq Q --unit THS_T --limit 8
         eurostat-client dimensions tran_hv_frmod --geo DE
         eurostat-client categories tran_hv_frmod geo --geo DE
+        eurostat-client data sts_inpr_m --geo DE --nace_r2 C --tidy
+        eurostat-client update-csv inpr.csv sts_inpr_m --geo DE --tidy
 
     Raises:
         SystemExit: With code 1 after printing a concise message for an expected
