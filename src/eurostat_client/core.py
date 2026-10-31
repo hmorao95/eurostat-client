@@ -27,7 +27,9 @@ Example:
 from __future__ import annotations
 
 import json
+import logging  # Reports requests and fetch summaries.
 import sys
+import time  # Times each request for the debug log.
 from math import prod
 from typing import TYPE_CHECKING, Any
 
@@ -43,6 +45,19 @@ if TYPE_CHECKING:
 __all__ = ["BASE", "Eurostat", "build_session", "main"]
 
 BASE = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data"
+
+# The package logger. As a library it only emits records; the NullHandler keeps
+# them silent until an application (or the CLI, see ``_configure_logging``)
+# attaches a handler, e.g. ``logging.getLogger("eurostat_client").setLevel("DEBUG")``.
+_log = logging.getLogger("eurostat_client")
+_log.addHandler(logging.NullHandler())
+
+# Levels accepted by the CLI's ``--log-level`` flag.
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+# Marks the handlers the CLI installs, so reconfiguring replaces them instead of
+# stacking duplicates.
+_CLI_HANDLER_FLAG = "_eurostat_client_cli_handler"
 
 
 def build_session(
@@ -135,8 +150,19 @@ class Eurostat:
         if filters:
             params.update(filters)
         params.update(extra)
+        # The API needs no key, so the full query is safe to log. Retries of
+        # transient errors happen inside the session's adapter (``urllib3`` logs
+        # them on its own loggers), so the elapsed time includes any backoff.
+        _log.debug("GET %s %s", dataset, params)
+        started = time.monotonic()
         resp = self.session.get(
             f"{self.base}/{dataset}", params=params, timeout=self.timeout
+        )
+        _log.debug(
+            "HTTP %s for %s in %.2fs",
+            resp.status_code,
+            dataset,
+            time.monotonic() - started,
         )
         # Raises requests.HTTPError for 4xx/5xx responses.
         resp.raise_for_status()
@@ -169,7 +195,11 @@ class Eurostat:
             ``value`` and, when present, ``flag``.
         """
         payload = self.dataset_json(dataset, filters, **extra)
-        yield from _tidy(payload, include_labels=include_labels)
+        count = 0
+        for row in _tidy(payload, include_labels=include_labels):
+            count += 1
+            yield row
+        _log.info("Fetched %d observations from %s", count, dataset)
 
     def data(
         self, dataset: str, filters: dict[str, Any] | None = None, **kwargs: Any
@@ -303,6 +333,100 @@ def _tidy(payload: dict[str, Any], *, include_labels: bool) -> Iterator[dict[str
 # --------------------------------------------------------------------------- #
 
 
+class _PlainFormatter(logging.Formatter):
+    """
+    A file formatter that always renders tracebacks without color.
+
+    ``logging`` caches a record's formatted traceback in ``exc_text`` for the
+    next handler. The colored console formatter (on Python 3.13+) renders it
+    with ANSI color codes, which would then leak into the log file; this
+    formatter ignores the cache and formats the traceback itself.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        """
+        Format a record, re-rendering any traceback as plain text.
+
+        Args:
+            record (logging.LogRecord): The record to format.
+
+        Returns:
+            str: The formatted line(s).
+        """
+        cached, record.exc_text = record.exc_text, None
+        try:
+            return super().format(record)
+        finally:
+            record.exc_text = cached
+
+
+def _configure_logging(level: str = "WARNING", log_file: str | None = None) -> None:
+    """
+    Attach the CLI's console (and optional file) handlers to the package logger.
+
+    Only the command line calls this; the library itself never configures
+    logging. The console handler writes colored records to stderr, so stdout
+    keeps only the command's output and can still be piped. The file handler,
+    when requested, appends every record down to DEBUG with full timestamps,
+    whatever the console level. Calling it again replaces the handlers it added
+    earlier rather than stacking duplicates.
+
+    Args:
+        level (str): Console threshold, one of ``DEBUG``, ``INFO``, ``WARNING``
+            or ``ERROR`` (case-insensitive).
+        log_file (str | None): Path of a log file to append to, or ``None`` for
+            console logging only.
+
+    Raises:
+        ValueError: If ``level`` is not one of the accepted names.
+    """
+    # Imported lazily, like fire: only the CLI needs colored output.
+    import colorlog
+
+    name = str(level).upper()
+    if name not in _LOG_LEVELS:
+        msg = f"log_level must be one of {', '.join(_LOG_LEVELS)}, got {level!r}."
+        raise ValueError(msg)
+    console_level = getattr(logging, name)
+
+    # Drop the handlers a previous call installed, keep anything else.
+    for handler in list(_log.handlers):
+        if getattr(handler, _CLI_HANDLER_FLAG, False):
+            _log.removeHandler(handler)
+            handler.close()
+
+    console = colorlog.StreamHandler(sys.stderr)
+    console.setLevel(console_level)
+    console.setFormatter(
+        colorlog.ColoredFormatter(
+            "%(log_color)s%(asctime)s - %(levelname)s%(reset)s %(message)s",
+            datefmt="%H:%M:%S",
+            log_colors={
+                "DEBUG": "cyan",
+                "INFO": "green",
+                "WARNING": "yellow",
+                "ERROR": "red",
+                "CRITICAL": "red,bg_white",
+            },
+        )
+    )
+    handlers: list[logging.Handler] = [console]
+
+    if log_file:
+        file_handler = logging.FileHandler(log_file, mode="a", encoding="utf-8")
+        file_handler.setLevel(logging.DEBUG)
+        file_handler.setFormatter(
+            _PlainFormatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+        )
+        handlers.append(file_handler)
+
+    for handler in handlers:
+        setattr(handler, _CLI_HANDLER_FLAG, True)
+        _log.addHandler(handler)
+    # The logger must pass the most verbose level any handler wants.
+    _log.setLevel(logging.DEBUG if log_file else console_level)
+
+
 class _Cli:
     """
     Command-line facade over :class:`Eurostat`, exposed through python-fire.
@@ -310,15 +434,31 @@ class _Cli:
     python-fire turns each method into a subcommand. Dimension filters and other
     query parameters are passed as flags (``--geo DE --freq Q``); a list of codes
     is written as ``--geo '[DE,FR]'``. Methods return JSON or plain text.
+
+    The constructor's parameters become global flags, accepted with any
+    command: ``--lang``, ``--log-level`` and ``--log-file``.
     """
 
-    def __init__(self, lang: str = "en") -> None:
+    def __init__(
+        self,
+        lang: str = "en",
+        log_level: str = "WARNING",
+        log_file: str | None = None,
+    ) -> None:
         """
-        Create the default client; tests replace ``_es`` with a stubbed one.
+        Set up CLI logging and the default client.
+
+        Tests replace ``_es`` with a stubbed client.
 
         Args:
             lang (str): The label language (``en``, ``fr`` or ``de``).
+            log_level (str): Console log threshold: ``DEBUG``, ``INFO``,
+                ``WARNING`` (default, quiet) or ``ERROR``. Log lines go to
+                stderr, so command output on stdout stays clean.
+            log_file (str | None): Append a full DEBUG log with timestamps to
+                this file.
         """
+        _configure_logging(log_level, str(log_file) if log_file else None)
         self._es = Eurostat(lang=lang)
 
     def data(
@@ -420,6 +560,9 @@ def main() -> None:
     try:
         fire.Fire(_Cli, name="eurostat-client")
     except (requests.RequestException, ValueError, KeyError) as exc:
+        # The traceback still goes to the log (shown with --log-level DEBUG and
+        # always written to --log-file).
+        _log.debug("Command failed", exc_info=True)
         print(f"Error: {exc}", file=sys.stderr)  # ruff: ignore[print] - CLI error output
         raise SystemExit(1) from exc
 
