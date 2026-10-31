@@ -9,6 +9,7 @@ calls the real API, is deselected by default (run it with ``-m live``).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -18,16 +19,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import fire
+import httpx
 import pandas as pd
+import polars as pl
 import pytest
 import requests
 from requests.adapters import HTTPAdapter
 
 import eurostat_client
-from eurostat_client import BASE, Eurostat, build_session, core
+from eurostat_client import BASE, AsyncEurostat, Eurostat, build_session, core
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 # A tiny synthetic JSON-stat payload: 2 geos x 2 years, two observations.
 #   flat 0 -> (DE, 2020) = 10 ;  flat 3 -> (FR, 2021) = 40
@@ -384,8 +387,15 @@ def test_main_writes_traceback_to_log_file(
 
 def test_public_api() -> None:
     """The package re-exports the public names."""
-    assert eurostat_client.__all__ == ["BASE", "Eurostat", "build_session", "main"]
+    assert eurostat_client.__all__ == [
+        "BASE",
+        "AsyncEurostat",
+        "Eurostat",
+        "build_session",
+        "main",
+    ]
     assert eurostat_client.main is core.main
+    assert Eurostat.AsyncAPI is eurostat_client.AsyncEurostat
 
 
 def test_version_matches_citation_and_readme() -> None:
@@ -413,3 +423,488 @@ def test_live_small_request() -> None:
     )
     assert rows
     assert rows[0]["geo"] == "DE"
+
+
+# --------------------------------------------------------------------------- #
+# Tidy output
+# --------------------------------------------------------------------------- #
+# A quarterly payload with a unit dimension: freq x unit x geo x time.
+#   flat = unit * 4 + geo * 2 + time (freq has one category)
+PAYLOAD_UNITS: dict[str, Any] = {
+    "id": ["freq", "unit", "geo", "time"],
+    "size": [1, 2, 2, 2],
+    "role": {"time": ["time"], "geo": ["geo"]},
+    "dimension": {
+        "freq": {"label": "Frequency", "category": {"index": {"Q": 0}}},
+        "unit": {
+            "label": "Unit",
+            "category": {
+                "index": {"PCH": 0, "I15": 1},
+                "label": {"PCH": "Percentage change", "I15": "Index, 2015=100"},
+            },
+        },
+        "geo": {"label": "Geo", "category": {"index": {"DE": 0, "FR": 1}}},
+        "time": {"label": "Time", "category": {"index": {"2020-Q1": 0, "2020-Q2": 1}}},
+    },
+    # (PCH,DE,Q1) (PCH,DE,Q2) (PCH,FR,Q2) (I15,DE,Q1) (I15,FR,Q1 non-numeric)
+    "value": {"0": 1.5, "1": 2, "3": 4, "4": 100, "6": "n/a"},
+    "status": {"1": "p"},
+}
+
+TIDY_COLUMNS = ["date", "freq", "geo", "value", "unit"]
+
+
+def test_tidy_columns_dtypes_and_order() -> None:
+    """``tidy=True`` gives date, dimensions, value, unit with the shared dtypes."""
+    es, _ = _client(PAYLOAD_UNITS)
+    df = es.to_dataframe("x", tidy=True)
+    assert df.columns.tolist() == TIDY_COLUMNS
+    assert df["date"].dtype == "datetime64[ns]"
+    assert df["value"].dtype == "float64"
+    for col in ("freq", "geo", "unit"):
+        assert isinstance(df[col].dtype, pd.StringDtype)
+    # Sorted by the dimensions, then unit, then date; the "n/a" row is kept.
+    assert list(zip(df["geo"], df["unit"], df["date"].dt.month, strict=True)) == [
+        ("DE", "I15", 1),
+        ("DE", "PCH", 1),
+        ("DE", "PCH", 4),
+        ("FR", "I15", 1),
+        ("FR", "PCH", 4),
+    ]
+    assert df["value"].iloc[:3].tolist() == [100.0, 1.5, 2.0]
+    assert pd.isna(df["value"].iloc[3])
+    assert df.index.tolist() == list(range(5))
+
+
+def test_tidy_unit_na_without_unit_dimension() -> None:
+    """A dataset without a ``unit`` dimension gets ``<NA>`` units."""
+    es, _ = _client()
+    df = es.to_dataframe("x", tidy=True, include_labels=True)
+    assert df.columns.tolist() == ["date", "geo", "value", "unit"]
+    assert df["unit"].isna().all()
+    assert df["date"].tolist() == [
+        pd.Timestamp("2020-01-01"),
+        pd.Timestamp("2021-01-01"),
+    ]
+
+
+def test_default_shape_unchanged() -> None:
+    """Without ``tidy`` the frame keeps codes, labels and flags as before."""
+    es, _ = _client(PAYLOAD_UNITS)
+    df = es.to_dataframe("x")
+    assert df.columns.tolist() == [
+        "freq",
+        "freq_label",
+        "unit",
+        "unit_label",
+        "geo",
+        "geo_label",
+        "time",
+        "time_label",
+        "value",
+        "flag",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("2022", "2022-01-01"),
+        ("2022-S2", "2022-07-01"),
+        ("2022-Q3", "2022-07-01"),
+        ("2022Q4", "2022-10-01"),
+        ("2022-03", "2022-03-01"),
+        ("2022M11", "2022-11-01"),
+        ("2022-W01", "2022-01-03"),
+        ("2022-03-15", "2022-03-15"),
+    ],
+)
+def test_period_start(code: str, expected: str) -> None:
+    """Every Eurostat time code maps to the start of its period."""
+    assert core._period_start(code) == pd.Timestamp(expected).to_pydatetime()
+
+
+@pytest.mark.parametrize("code", ["2022-13", "2022-W60", "total", ""])
+def test_period_start_unknown(code: str) -> None:
+    """Unparsable or impossible codes give no date."""
+    assert core._period_start(code) is None
+
+
+def test_snake_and_time_dim() -> None:
+    """Dimension ids are snake-cased; the time role falls back to ``time``."""
+    assert core._snake("nace_r2") == "nace_r2"
+    assert core._snake("RegioS") == "regio_s"
+    assert core._time_dim({"role": {"time": ["TIME_PERIOD"]}}) == "TIME_PERIOD"
+    assert core._time_dim({}) == "time"
+
+
+# --------------------------------------------------------------------------- #
+# Polars
+# --------------------------------------------------------------------------- #
+def test_as_polars() -> None:
+    """``as_polars=True`` returns a polars frame with the same columns."""
+    es, _ = _client(PAYLOAD_UNITS)
+    out = es.to_dataframe("x", tidy=True, as_polars=True)
+    assert isinstance(out, pl.DataFrame)
+    assert out.columns == TIDY_COLUMNS
+    assert out.height == 5
+    es, _ = _client()
+    default = es.to_dataframe("x", as_polars=True)
+    assert isinstance(default, pl.DataFrame)
+    assert "geo_label" in default.columns
+
+
+def test_as_polars_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without polars the error names the extra to install."""
+    monkeypatch.setitem(sys.modules, "polars", None)
+    es, _ = _client()
+    with pytest.raises(ImportError, match=r'pip install "eurostat-api\[polars\]"'):
+        es.to_dataframe("x", as_polars=True)
+
+
+def test_to_dataframes_sync() -> None:
+    """``to_dataframes`` fetches each dataset with its own filters."""
+    es, session = _client()
+    frames = es.to_dataframes({"a": {"geo": "DE"}, "b": None}, tidy=True)
+    assert list(frames) == ["a", "b"]
+    assert frames["a"].columns.tolist() == ["date", "geo", "value", "unit"]
+    assert session.calls[0][1]["geo"] == "DE"
+    assert "geo" not in session.calls[1][1]
+    polars_frames = es.to_dataframes(["a"], as_polars=True)
+    assert isinstance(polars_frames["a"], pl.DataFrame)
+
+
+# --------------------------------------------------------------------------- #
+# Parquet and incremental updates
+# --------------------------------------------------------------------------- #
+def test_to_parquet_round_trip(tmp_path: Path) -> None:
+    """The Parquet file reads back equal to the frame, in both shapes."""
+    # Numeric values, no flags: pandas versions disagree on how a partly missing
+    # object column (``flag``) reads back (None or NaN), which is not ours to test.
+    numeric = {**PAYLOAD_UNITS, "value": {"0": 1.5, "1": 2.0, "4": 100.0}, "status": {}}
+    es, _ = _client(numeric)
+    for tidy in (False, True):
+        path = es.to_parquet(tmp_path / f"x{tidy}.parquet", "x", tidy=tidy)
+        assert path.exists()
+        pd.testing.assert_frame_equal(
+            pd.read_parquet(path), es.to_dataframe("x", tidy=tidy)
+        )
+
+
+def _revised(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of ``payload`` with one value revised and one added."""
+    values = dict(payload["value"])
+    values["0"] = 1.6  # revised (PCH, DE, Q1)
+    values["2"] = 3  # new (PCH, FR, Q1)
+    values.pop("4")  # (I15, DE, Q1) no longer in the pull: kept as history
+    return {**payload, "value": values}
+
+
+@pytest.mark.parametrize("shape", ["default", "tidy"])
+def test_update_csv_cycle(tmp_path: Path, shape: str) -> None:
+    """First run writes all, a rerun is a no-op, a revision is upserted."""
+    tidy = shape == "tidy"
+    es, session = _client(PAYLOAD_UNITS)
+    path = tmp_path / "x.csv"
+    first = es.update_csv(path, "x", tidy=tidy)
+    assert len(first) == 5
+    written = path.read_text("utf-8")
+
+    # Idempotent: the CSV round trip does not make rows look new or revised.
+    assert es.update_csv(path, "x", tidy=tidy).empty
+    assert path.read_text("utf-8") == written
+
+    session.payload = _revised(PAYLOAD_UNITS)
+    changed = es.update_csv(str(path), "x", tidy=tidy)
+    assert sorted(changed["value"].tolist()) == [1.6, 3.0]
+    stored = pd.read_csv(path)
+    assert len(stored) == 6  # 5 old + 1 new; the dropped row is kept
+    assert 100.0 in stored["value"].tolist()
+    assert 1.5 not in stored["value"].tolist()
+    assert es.update_csv(path, "x", tidy=tidy).empty
+
+
+def test_update_csv_flag_revision(tmp_path: Path) -> None:
+    """A changed status flag alone counts as a revision."""
+    es, session = _client(PAYLOAD_UNITS)
+    path = tmp_path / "x.csv"
+    es.update_csv(path, "x")
+    # The provisional flag changes to an estimate ...
+    session.payload = {**PAYLOAD_UNITS, "status": {"1": "e"}}
+    changed = es.update_csv(path, "x")
+    assert changed["time"].tolist() == ["2020-Q2"]
+    assert changed["flag"].tolist() == ["e"]
+    # ... then disappears (the fresh frame has no flag column at all).
+    session.payload = {**PAYLOAD_UNITS, "status": {}}
+    changed = es.update_csv(path, "x")
+    assert changed["geo"].tolist() == ["DE"]
+    assert "flag" not in changed
+    assert pd.read_csv(path)["flag"].isna().all()
+    assert es.update_csv(path, "x").empty
+
+
+def test_update_csv_logs(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Each outcome is logged at INFO."""
+    es, session = _client(PAYLOAD_UNITS)
+    path = tmp_path / "x.csv"
+    with caplog.at_level(logging.INFO, logger="eurostat_client"):
+        es.update_csv(path, "x")
+        es.update_csv(path, "x")
+        session.payload = _revised(PAYLOAD_UNITS)
+        es.update_csv(path, "x")
+    text = caplog.text
+    assert "with 5 rows" in text
+    assert "is already up to date" in text
+    assert "Upserted 2 new/revised rows" in text
+    assert "(6 rows total)" in text
+
+
+def test_new_observations(tmp_path: Path) -> None:
+    """Only rows missing from the extract (and, optionally, revisions) return."""
+    es, session = _client(PAYLOAD_UNITS)
+    existing = es.to_dataframe("x", tidy=True)
+    session.payload = _revised(PAYLOAD_UNITS)
+    new = es.new_observations(existing, "x", tidy=True)
+    assert new.columns.tolist() == TIDY_COLUMNS
+    assert sorted(new["value"].tolist()) == [1.6, 3.0]
+    only_new = es.new_observations(existing, "x", tidy=True, include_revisions=False)
+    assert only_new["value"].tolist() == [3.0]
+    # From a CSV path, and a missing file counts as an empty extract.
+    path = tmp_path / "x.csv"
+    existing.to_csv(path, index=False)
+    assert len(es.new_observations(path, "x", tidy=True)) == 2
+    assert len(es.new_observations(tmp_path / "none.csv", "x", tidy=True)) == 5
+
+
+def test_csv_round_trip_keeps_text_codes(tmp_path: Path) -> None:
+    """Codes that look numeric or like NA survive the CSV round trip."""
+    payload = {
+        "id": ["geo", "time"],
+        "size": [2, 1],
+        "dimension": {
+            "geo": {"category": {"index": {"NA": 0, "01": 1}}},
+            "time": {"category": {"index": {"2020": 0}}},
+        },
+        "value": [1, 2],
+    }
+    es, _ = _client(payload)
+    path = tmp_path / "x.csv"
+    es.update_csv(path, "x", include_labels=False)
+    prior = core._read_existing(path, es.to_dataframe("x", include_labels=False))
+    assert prior["geo"].tolist() == ["NA", "01"]
+    assert prior["value"].tolist() == [1, 2]
+    assert es.update_csv(path, "x", include_labels=False).empty
+
+
+def test_select_new_other_shape_is_all_new() -> None:
+    """A prior extract without the key columns makes every row new."""
+    fresh = pd.DataFrame({"geo": ["DE"], "value": [1.0]})
+    other = pd.DataFrame({"country": ["DE"], "value": [1.0]})
+    assert len(core._select_new(fresh, other, ["geo"])) == 1
+
+
+# --------------------------------------------------------------------------- #
+# CLI: --tidy, to-parquet, update-csv
+# --------------------------------------------------------------------------- #
+def test_cli_tidy_and_writers(tmp_path: Path) -> None:
+    """The CLI passes ``--tidy`` through and writes Parquet and CSV extracts."""
+    cli = core._Cli()
+    cli._es, _ = _client(PAYLOAD_UNITS)
+    out = fire.Fire(cli, command=["data", "x", "--tidy", "--limit", "2"])
+    assert out.splitlines()[0].split() == TIDY_COLUMNS
+    assert len(out.splitlines()) == 3
+
+    target = tmp_path / "x.parquet"
+    msg = fire.Fire(cli, command=["to-parquet", str(target), "x", "--tidy"])
+    assert msg == f"Wrote {target}"
+    assert pd.read_parquet(target).columns.tolist() == TIDY_COLUMNS
+
+    csv = tmp_path / "x.csv"
+    msg = fire.Fire(cli, command=["update-csv", str(csv), "x", "--labels=False"])
+    assert msg == f"Wrote 5 new/revised rows -> {csv}"
+    assert "geo_label" not in pd.read_csv(csv).columns
+    msg = fire.Fire(cli, command=["update-csv", str(csv), "x", "--labels=False"])
+    assert msg.startswith("Wrote 0 new/revised rows")
+
+
+# --------------------------------------------------------------------------- #
+# Async client
+# --------------------------------------------------------------------------- #
+def _mock_client(
+    payload: dict[str, Any] | None = None,
+    calls: list[httpx.Request] | None = None,
+) -> httpx.AsyncClient:
+    """Return an ``httpx.AsyncClient`` that serves ``payload`` for any request."""
+    body = PAYLOAD if payload is None else payload
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if calls is not None:
+            calls.append(request)
+        return httpx.Response(200, json=body)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def test_async_matches_sync() -> None:
+    """Every async read method returns exactly what the sync client returns."""
+    es, _ = _client(PAYLOAD_UNITS)
+    calls: list[httpx.Request] = []
+
+    async def run() -> None:
+        """Compare each async method with its sync twin."""
+        client = _mock_client(PAYLOAD_UNITS, calls)
+        async with AsyncEurostat(BASE + "/", client=client, lang="fr") as aes:
+            assert await aes.dataset_json("x") == PAYLOAD_UNITS
+            assert await aes.data("x") == es.data("x")
+            assert await aes.dimensions("x") == es.dimensions("x")
+            pd.testing.assert_frame_equal(
+                await aes.to_dataframe("x"), es.to_dataframe("x")
+            )
+            pd.testing.assert_frame_equal(
+                await aes.to_dataframe("x", tidy=True), es.to_dataframe("x", tidy=True)
+            )
+            out = await aes.to_dataframe("x", tidy=True, as_polars=True)
+            assert isinstance(out, pl.DataFrame)
+            rows = [r async for r in aes.iter_data("x", {"geo": ["DE", "FR"]})]
+            assert len(rows) == 5
+
+    asyncio.run(run())
+    # Same query as the sync client: format, lang, repeated filter keys.
+    params = calls[-1].url.params
+    assert params["format"] == "JSON"
+    assert params["lang"] == "fr"
+    assert params.get_list("geo") == ["DE", "FR"]
+    assert str(calls[-1].url).startswith(f"{BASE}/x?")
+
+
+def test_async_to_dataframes_respects_concurrency() -> None:
+    """``to_dataframes`` overlaps requests but never exceeds ``max_concurrency``."""
+    state = {"now": 0, "peak": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        """Serve the payload slowly, tracking how many requests overlap."""
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await asyncio.sleep(0.01)
+        state["now"] -= 1
+        return httpx.Response(200, json=PAYLOAD)
+
+    async def run() -> dict[str, pd.DataFrame]:
+        """Fetch six datasets at once."""
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        async with AsyncEurostat(client=client, max_concurrency=2) as aes:
+            return await aes.to_dataframes([f"d{i}" for i in range(6)], tidy=True)
+
+    frames = asyncio.run(run())
+    assert list(frames) == [f"d{i}" for i in range(6)]
+    assert state["peak"] == 2
+    es, _ = _client()
+    pd.testing.assert_frame_equal(frames["d0"], es.to_dataframe("x", tidy=True))
+
+
+def test_async_to_dataframes_polars() -> None:
+    """``as_polars`` works for the concurrent bulk fetch too."""
+
+    async def run() -> dict[str, pl.DataFrame]:
+        """Fetch one dataset as polars."""
+        async with AsyncEurostat(client=_mock_client()) as aes:
+            return await aes.to_dataframes({"a": {"geo": "DE"}}, as_polars=True)
+
+    assert isinstance(asyncio.run(run())["a"], pl.DataFrame)
+
+
+def test_async_client_lifecycle() -> None:
+    """An owned client is created lazily and closed; a caller's is left open."""
+
+    async def run() -> tuple[httpx.AsyncClient, httpx.AsyncClient]:
+        """Open and close an owned and a caller-supplied client."""
+        owned = AsyncEurostat()
+        client = owned._http()
+        assert owned._http() is client
+        assert client.headers["User-Agent"] == core._USER_AGENT
+        await owned.aclose()
+        assert owned._client is None
+        await owned.aclose()  # closing twice is harmless
+        mine = _mock_client()
+        async with AsyncEurostat(client=mine):
+            pass
+        return client, mine
+
+    owned_client, caller_client = asyncio.run(run())
+    assert owned_client.is_closed
+    assert not caller_client.is_closed
+
+
+def test_async_rejects_bad_concurrency() -> None:
+    """``max_concurrency`` must be positive."""
+    with pytest.raises(ValueError, match="max_concurrency"):
+        AsyncEurostat(max_concurrency=0)
+
+
+def test_async_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """429/5xx and transport errors are retried, then the last error surfaces."""
+    sleeps: list[float] = []
+
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(delay: float) -> None:
+        """Record the delay instead of waiting it out."""
+        sleeps.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    attempts = {"n": 0}
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            msg = "boom"
+            raise httpx.ConnectError(msg, request=request)
+        if attempts["n"] == 2:
+            return httpx.Response(429, headers={"Retry-After": "7"})
+        return httpx.Response(200, json=PAYLOAD)
+
+    def always_500(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500)
+
+    def always_down(request: httpx.Request) -> httpx.Response:
+        msg = "down"
+        raise httpx.ConnectError(msg, request=request)
+
+    async def run(handler: Callable[[httpx.Request], httpx.Response]) -> dict[str, Any]:
+        """Fetch one payload through a client backed by ``handler``."""
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        async with AsyncEurostat(client=client) as aes:
+            return await aes.dataset_json("x")
+
+    assert asyncio.run(run(flaky)) == PAYLOAD
+    assert sleeps == [0.0, 7.0]
+    sleeps.clear()
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(run(always_500))
+    assert sleeps == [0.0, 1.6, 3.2, 6.4, 12.8]
+    with pytest.raises(httpx.ConnectError):
+        asyncio.run(run(always_down))
+
+
+def test_retry_delay_cap_and_header() -> None:
+    """Backoff is capped; a non-numeric ``Retry-After`` is ignored."""
+    assert core._retry_delay(20, None) == core._RETRY_BACKOFF_MAX
+    resp = httpx.Response(503, headers={"Retry-After": "soon"})
+    assert core._retry_delay(1, resp) == pytest.approx(0.0)
+
+
+def test_async_logs_like_sync(caplog: pytest.LogCaptureFixture) -> None:
+    """The async client logs the request and summary on the package logger."""
+
+    async def run() -> None:
+        """Fetch rows and a frame."""
+        async with AsyncEurostat(client=_mock_client()) as aes:
+            await aes.data("x")
+            await aes.to_dataframe("x")
+
+    with caplog.at_level(logging.DEBUG, logger="eurostat_client"):
+        asyncio.run(run())
+    assert "GET x" in caplog.text
+    assert "HTTP 200 for x" in caplog.text
+    assert caplog.text.count("Fetched 2 observations from x") == 2

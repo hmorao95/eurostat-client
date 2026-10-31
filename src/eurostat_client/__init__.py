@@ -8,6 +8,7 @@ import Eurostat`` is enough.
 
 Exports:
     Eurostat: The client for fetching datasets and describing their dimensions.
+    AsyncEurostat: The async (httpx) counterpart of Eurostat.
     build_session: Builds a ``requests`` session with retries and a User-Agent.
     BASE: The default dissemination API data endpoint.
     main: Entry point for the ``python-fire`` command-line interface.
@@ -15,6 +16,6 @@ Exports:
 
 from __future__ import annotations
 
-from eurostat_client.core import BASE, Eurostat, build_session, main
+from eurostat_client.core import BASE, AsyncEurostat, Eurostat, build_session, main
 
-__all__ = ["BASE", "Eurostat", "build_session", "main"]
+__all__ = ["BASE", "AsyncEurostat", "Eurostat", "build_session", "main"]

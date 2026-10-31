@@ -10,6 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 The first versioned release, 0.1.0. It turns the single-file module into an
 installable, typed package with a command-line interface, tests and CI.
 
+### Added
+
+- Opt-in tidy output: `to_dataframe(..., tidy=True)` returns exactly `date`
+  (period start, `datetime64[ns]`), one string column per dimension code, `value`
+  (`float64`) and `unit` (the `unit` dimension's code, `<NA>` without one),
+  sorted by dimensions, unit and date. The default output is unchanged.
+- Opt-in polars output: `as_polars=True` on `to_dataframe` and `to_dataframes`,
+  with a new `polars` extra.
+- `Eurostat.update_csv` and `Eurostat.new_observations`: incremental CSV
+  extracts that append new observations, overwrite revised values and flags and
+  keep older history.
+- `Eurostat.to_parquet`; `pyarrow` joins the `pandas` extra.
+- `Eurostat.to_dataframes` and the async client `AsyncEurostat` (also
+  `Eurostat.AsyncAPI`), built on `httpx` (a new dependency), which fetches
+  several datasets concurrently under a `max_concurrency` limit and retries
+  like the sync session.
+- CLI: `data --tidy`, `to-parquet` and `update-csv`.
+
 ### Changed
 
 - Renamed the repository from `eurostat-client` to `eurostat-api` and the
