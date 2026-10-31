@@ -47,12 +47,13 @@ CI runs exactly these; run them locally first:
 ```bash
 uv run ruff check .
 uv run ruff format --check .
-uv run codespell src tests README.md CHANGELOG.md
+uv run codespell src tests docs README.md CHANGELOG.md
 uv run deptry src
 uv run interrogate -c pyproject.toml src tests         # docstring coverage >= 95%
 uv run mypy                                             # strict
 uv run ty check
 uv run pytest                                           # also checks pyproject == CITATION == README
+uv run --group docs sphinx-build -W --keep-going -b html docs docs/_build/html   # docs build, warnings are errors
 ```
 
 Do not weaken the gate to make it pass. Fix the code, or if a rule is genuinely
