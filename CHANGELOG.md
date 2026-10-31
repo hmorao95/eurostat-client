@@ -40,6 +40,12 @@ installable, typed package with a command-line interface, tests and CI.
 
 ### Added
 
+- Logging: the library now logs to the `eurostat_client` logger (silent by
+  default via a `NullHandler`). Each request and its HTTP status with elapsed
+  time are logged at DEBUG; a summary per fetch (number of observations) at INFO.
+- CLI flags `--log-level` (colored console output on stderr, via `colorlog`) and
+  `--log-file` (appends a full DEBUG log with timestamps), accepted with any
+  command. On a failed command the traceback goes to the log.
 - CLI subcommands `data`, `dimensions`, `categories` (one dimension's
   `code -> label` map) and `raw` (the JSON-stat payload), with a `--lang` option.
 - Google-style docstrings and full type annotations, checked by strict mypy and ty.

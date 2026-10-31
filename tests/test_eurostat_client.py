@@ -10,11 +10,12 @@ calls the real API, is deselected by default (run it with ``-m live``).
 from __future__ import annotations
 
 import json
+import logging
 import re
 import runpy
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import fire
 import pandas as pd
@@ -24,6 +25,9 @@ from requests.adapters import HTTPAdapter
 
 import eurostat_client
 from eurostat_client import BASE, Eurostat, build_session, core
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 # A tiny synthetic JSON-stat payload: 2 geos x 2 years, two observations.
 #   flat 0 -> (DE, 2020) = 10 ;  flat 3 -> (FR, 2021) = 40
@@ -249,6 +253,133 @@ def test_python_dash_m(
     monkeypatch.setattr(sys, "argv", ["eurostat-client", "dimensions", "x"])
     runpy.run_module("eurostat_client", run_name="__main__")
     assert "geo (Geo)" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# Logging
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture(autouse=True)
+def _reset_package_logger() -> Iterator[None]:
+    """Undo any CLI logging setup a test made, so tests stay independent."""
+    yield
+    log = logging.getLogger("eurostat_client")
+    for handler in list(log.handlers):
+        if getattr(handler, core._CLI_HANDLER_FLAG, False):
+            log.removeHandler(handler)
+            handler.close()
+    log.setLevel(logging.NOTSET)
+
+
+def test_request_is_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """Each request and its HTTP status are logged at DEBUG."""
+    es, _ = _client()
+    with caplog.at_level(logging.DEBUG, logger="eurostat_client"):
+        es.dataset_json("iww_go_qnave", {"geo": "DE"})
+    assert "GET iww_go_qnave" in caplog.text
+    assert "'geo': 'DE'" in caplog.text
+    assert "HTTP 200 for iww_go_qnave" in caplog.text
+
+
+def test_data_logs_summary(caplog: pytest.LogCaptureFixture) -> None:
+    """A fetch reports the number of observations at INFO."""
+    es, _ = _client()
+    with caplog.at_level(logging.INFO, logger="eurostat_client"):
+        es.data("iww_go_qnave")
+    assert "Fetched 2 observations from iww_go_qnave" in caplog.text
+
+
+def test_configure_logging_rejects_unknown_level() -> None:
+    """A misspelled level is a clear error, not a silent default."""
+    with pytest.raises(ValueError, match="log_level must be one of"):
+        core._configure_logging("loud")
+
+
+def test_configure_logging_does_not_stack_handlers() -> None:
+    """Reconfiguring replaces the CLI handlers instead of adding more."""
+    core._configure_logging("INFO")
+    core._configure_logging("DEBUG")
+    log = logging.getLogger("eurostat_client")
+    ours = [h for h in log.handlers if getattr(h, core._CLI_HANDLER_FLAG, False)]
+    assert len(ours) == 1
+    assert log.level == logging.DEBUG
+
+
+def test_configure_logging_console_goes_to_stderr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Console log lines go to stderr so stdout stays pipeable."""
+    core._configure_logging("INFO")
+    logging.getLogger("eurostat_client").info("hello from the log")
+    captured = capsys.readouterr()
+    assert "hello from the log" in captured.err
+    assert "hello from the log" not in captured.out
+
+
+def test_configure_logging_file_gets_debug(tmp_path: Path) -> None:
+    """The log file records DEBUG lines even when the console is quieter."""
+    log_file = tmp_path / "run.log"
+    core._configure_logging("WARNING", str(log_file))
+    logging.getLogger("eurostat_client").debug("detail for the file")
+    text = log_file.read_text(encoding="utf-8")
+    assert "eurostat_client - DEBUG - detail for the file" in text
+
+
+def test_log_file_traceback_has_no_color_codes(tmp_path: Path) -> None:
+    """A traceback colored for the console is written plain to the log file."""
+    log_file = tmp_path / "run.log"
+    core._configure_logging("DEBUG", str(log_file))
+    for handler in logging.getLogger("eurostat_client").handlers:
+        formatter = getattr(handler, "formatter", None)
+        if formatter is not None and hasattr(formatter, "force_color"):
+            formatter.force_color = True  # color the console even off a tty
+    with pytest.raises(ValueError, match="log_level") as info:
+        core._configure_logging("loud")
+    logging.getLogger("eurostat_client").debug("failed", exc_info=info.value)
+    text = log_file.read_text(encoding="utf-8")
+    assert "ValueError: log_level must be one of" in text
+    assert "\x1b[" not in text
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["--log-level", "info", "dimensions", "x", "--geo", "DE"],
+        ["dimensions", "x", "--geo", "DE", "--log-level", "info"],
+    ],
+)
+def test_cli_log_level_flag(
+    command: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """--log-level works before or after the subcommand, never as a filter."""
+    session = _FakeSession()
+    monkeypatch.setattr(core, "build_session", lambda: session)
+    out = fire.Fire(core._Cli, command=command)
+    assert "geo (Geo)" in out
+    assert logging.getLogger("eurostat_client").level == logging.INFO
+    # The flag is consumed by the CLI, not sent to the API as a query key.
+    assert session.calls[0][1] == {"format": "JSON", "lang": "en", "geo": "DE"}
+    assert "INFO" not in capsys.readouterr().out
+
+
+def test_main_writes_traceback_to_log_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On an expected error the log file keeps the full traceback."""
+    log_file = tmp_path / "eurostat.log"
+    session = _FakeSession(status=404)
+    monkeypatch.setattr(core, "build_session", lambda: session)
+    monkeypatch.setattr(
+        sys, "argv", ["eurostat-client", "--log-file", str(log_file), "raw", "nope"]
+    )
+    with pytest.raises(SystemExit):
+        core.main()
+    text = log_file.read_text(encoding="utf-8")
+    assert "Command failed" in text
+    assert "Traceback" in text
 
 
 def test_public_api() -> None:

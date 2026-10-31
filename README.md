@@ -108,6 +108,37 @@ uv run python -m eurostat_client --help
 `data` and `categories` print JSON; `dimensions` prints one line per dimension.
 Pass `--lang fr` before the subcommand for French labels.
 
+## Logging
+
+The library logs to the `eurostat_client` logger and stays silent until you
+attach a handler. Each request (dataset and query) and its HTTP status with the
+elapsed time go out at `DEBUG`; one summary line per fetch (the number of
+observations) goes out at `INFO`. The API needs no key, so there is nothing to
+redact. Retries of transient errors happen inside `urllib3`, which logs them on
+its own loggers.
+
+```python
+import logging
+
+logging.basicConfig(format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logging.getLogger("eurostat_client").setLevel(logging.INFO)
+```
+
+On the command line, two flags work with any command (before or after it):
+
+```bash
+# Colored log lines on stderr; stdout keeps only the command's output
+uv run eurostat-client data iww_go_qnave --geo DE --limit 8 --log-level info
+
+# Also append a full DEBUG log with timestamps
+uv run eurostat-client --log-file eurostat.log dimensions tran_hv_frmod --geo DE
+```
+
+`--log-level` takes `debug`, `info`, `warning` (the default, which keeps the
+CLI quiet) or `error`. When a command fails, the short error is printed as before
+and the full traceback goes to the log (visible with `--log-level debug`, always
+kept in `--log-file`).
+
 ## Development
 
 See [AGENTS.md](AGENTS.md) for the quality gate (ruff, codespell, deptry,
