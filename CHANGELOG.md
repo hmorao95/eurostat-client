@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- `pre-commit` is no longer a dev dependency: run the hooks with
+  `uvx pre-commit` (for example `uvx pre-commit install`). This drops
+  `virtualenv` and `filelock` from `uv.lock`; filelock has no patched release
+  for Python 3.10.
+
 ## [0.1.0] - 2026-11-01
 
 The first versioned release, 0.1.0. It turns the single-file module into an
