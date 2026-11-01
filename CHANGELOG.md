@@ -61,6 +61,9 @@ installable, typed package with a command-line interface, tests and CI.
   fallback import through `requests.packages` is gone.
 - `Eurostat.to_dataframe()` is annotated as returning a `pandas.DataFrame`, and
   its missing-pandas error names the extra to install.
+- CI fails when test coverage drops below 97%: `fail_under = 97` in
+  `[tool.coverage.report]`, which `uv run pytest` enforces (coverage was
+  99.77% when the threshold was set).
 
 ### Added
 

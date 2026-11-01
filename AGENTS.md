@@ -56,6 +56,9 @@ uv run pytest                                           # also checks pyproject 
 uv run --group docs sphinx-build -W --keep-going -b html docs docs/_build/html   # docs build, warnings are errors
 ```
 
+`uv run pytest` also enforces test coverage >= 97% (`fail_under` in
+`[tool.coverage.report]`).
+
 Do not weaken the gate to make it pass. Fix the code, or if a rule is genuinely
 wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
 
