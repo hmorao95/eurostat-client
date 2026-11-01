@@ -27,6 +27,12 @@ installable, typed package with a command-line interface, tests and CI.
   several datasets concurrently under a `max_concurrency` limit and retries
   like the sync session.
 - CLI: `data --tidy`, `to-parquet` and `update-csv`.
+- A Sphinx documentation site in `docs/` (PyData theme, MyST Markdown):
+  installation, usage, an autodoc API reference, a glossary and the changelog.
+  A new `docs` dependency group provides Sphinx, the theme and MyST;
+  `.github/workflows/docs.yml` builds it on every push and pull request
+  (warnings are errors) and uploads the HTML as a `docs-html` artifact. It is
+  not deployed.
 
 ### Changed
 
