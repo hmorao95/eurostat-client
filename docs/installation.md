@@ -26,7 +26,9 @@ uv add "eurostat-api[pandas] @ git+https://github.com/hmorao95/eurostat-api"
 
 The plain-dict methods ({py:meth}`~eurostat_client.Eurostat.data`,
 {py:meth}`~eurostat_client.Eurostat.dimensions`,
-{py:meth}`~eurostat_client.Eurostat.dataset_json`) need no extra.
+{py:meth}`~eurostat_client.Eurostat.dataset_json`) need no extra. pandas and
+pyarrow are installed in any case, as dependencies of
+[wrapkit](https://github.com/hmorao95/wrapkit), the shared helper package.
 
 ## No API key
 

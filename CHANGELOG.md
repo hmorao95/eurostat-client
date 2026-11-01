@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- The shared plumbing now comes from
+  [`wrapkit`](https://github.com/hmorao95/wrapkit) v0.2.0, a new runtime
+  dependency installed from GitHub by tag: the package logger, the CLI's
+  console/file logging and its `main()` error handling, polars conversion and
+  Parquet writing. `fire` and `colorlog` arrive through it. The public API,
+  outputs and messages are unchanged.
+- Because wrapkit depends on them, pandas (`>=2.2`, already the floor of the
+  `pandas` and `polars` extras) and pyarrow are now always installed. pandas is
+  still imported only by the DataFrame methods.
+- A bare `--tidy` now works in any position, including right before the
+  dataset code (`eurostat-client data --tidy sts_inpr_m --geo DE`); before, it
+  took the next word as its value. Write `--tidy=False` rather than
+  `--tidy False` to switch it off.
 - `pre-commit` is no longer a dev dependency: run the hooks with
   `uvx pre-commit` (for example `uvx pre-commit install`). This drops
   `virtualenv` and `filelock` from `uv.lock`; filelock has no patched release

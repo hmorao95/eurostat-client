@@ -55,6 +55,9 @@ To use it from another uv project, with the optional pandas support:
 uv add "eurostat-api[pandas] @ git+https://github.com/hmorao95/eurostat-api"
 ```
 
+pandas and pyarrow are installed in any case, as dependencies of
+[wrapkit](https://github.com/hmorao95/wrapkit), the shared helper package.
+
 ## Usage
 
 ```python

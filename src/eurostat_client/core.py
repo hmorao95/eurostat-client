@@ -19,6 +19,8 @@ many datasets concurrently over ``httpx``.
 
 Dependencies: requests and httpx (required); pandas (optional, for the DataFrame
 methods) with pyarrow (for Parquet); polars (optional, for ``as_polars=True``).
+The shared logging, CLI and polars/Parquet helpers come from ``wrapkit``;
+python-fire is only imported when :func:`main` runs.
 
 Example:
     .. code-block:: python
@@ -35,9 +37,7 @@ from __future__ import annotations
 
 import asyncio  # Backs the async client's concurrency limit and retry sleeps.
 import json
-import logging  # Reports requests and fetch summaries.
 import re  # Parses Eurostat time codes and snake-cases dimension ids.
-import sys
 import time  # Times each request for the debug log.
 from collections.abc import Mapping
 from datetime import datetime
@@ -49,6 +49,9 @@ import httpx  # Async HTTP client backing :class:`AsyncEurostat`.
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from wrapkit.cli import run
+from wrapkit.io import write_frame
+from wrapkit.log import LOG_LEVELS, PlainFormatter, configure_logging, package_logger
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Iterator
@@ -63,11 +66,10 @@ BASE = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data"
 # The package logger. As a library it only emits records; the NullHandler keeps
 # them silent until an application (or the CLI, see ``_configure_logging``)
 # attaches a handler, e.g. ``logging.getLogger("eurostat_client").setLevel("DEBUG")``.
-_log = logging.getLogger("eurostat_client")
-_log.addHandler(logging.NullHandler())
+_log = package_logger("eurostat_client")
 
 # Levels accepted by the CLI's ``--log-level`` flag.
-_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+_LOG_LEVELS = LOG_LEVELS
 
 # Marks the handlers the CLI installs, so reconfiguring replaces them instead of
 # stacking duplicates.
@@ -462,8 +464,7 @@ class Eurostat:
             Path: The path that was written.
         """
         frame = self._frame(dataset, filters, **kwargs)
-        path = Path(path)
-        frame.to_parquet(path, index=False)
+        path = write_frame(frame, path, "parquet")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return path
 
@@ -767,17 +768,12 @@ def _as_polars(frame: pd.DataFrame) -> pl.DataFrame:
         frame (pd.DataFrame): The frame to convert.
 
     Returns:
-        pl.DataFrame: The same data as a polars frame.
-
-    Raises:
-        ImportError: If polars is not installed.
+        pl.DataFrame: The same data as a polars frame; an ``ImportError`` that
+        names the ``polars`` extra if polars is not installed.
     """
-    try:
-        import polars as pl  # Optional dependency, imported on demand.
-    except ImportError as exc:
-        msg = 'polars is not installed; install it with pip install "eurostat-api[polars]"'
-        raise ImportError(msg) from exc
-    return pl.from_pandas(frame)
+    from wrapkit.frames import as_polars  # Imports pandas, so only on use.
+
+    return as_polars(frame, "eurostat-api")
 
 
 # --------------------------------------------------------------------------- #
@@ -1467,31 +1463,8 @@ Eurostat.AsyncAPI = AsyncEurostat
 # --------------------------------------------------------------------------- #
 
 
-class _PlainFormatter(logging.Formatter):
-    """
-    A file formatter that always renders tracebacks without color.
-
-    ``logging`` caches a record's formatted traceback in ``exc_text`` for the
-    next handler. The colored console formatter (on Python 3.13+) renders it
-    with ANSI color codes, which would then leak into the log file; this
-    formatter ignores the cache and formats the traceback itself.
-    """
-
-    def format(self, record: logging.LogRecord) -> str:
-        """
-        Format a record, re-rendering any traceback as plain text.
-
-        Args:
-            record (logging.LogRecord): The record to format.
-
-        Returns:
-            str: The formatted line(s).
-        """
-        cached, record.exc_text = record.exc_text, None
-        try:
-            return super().format(record)
-        finally:
-            record.exc_text = cached
+# The log file's formatter: tracebacks are always written without color.
+_PlainFormatter = PlainFormatter
 
 
 def _configure_logging(level: str = "WARNING", log_file: str | None = None) -> None:
@@ -1514,51 +1487,13 @@ def _configure_logging(level: str = "WARNING", log_file: str | None = None) -> N
     Raises:
         ValueError: If ``level`` is not one of the accepted names.
     """
-    # Imported lazily, like fire: only the CLI needs colored output.
-    import colorlog
-
+    # Validated here as well: Fire passes a numeric level (``--log-level 10``) as
+    # an int, which this message reports as given rather than failing on .upper().
     name = str(level).upper()
     if name not in _LOG_LEVELS:
         msg = f"log_level must be one of {', '.join(_LOG_LEVELS)}, got {level!r}."
         raise ValueError(msg)
-    console_level = getattr(logging, name)
-
-    # Drop the handlers a previous call installed, keep anything else.
-    for handler in list(_log.handlers):
-        if getattr(handler, _CLI_HANDLER_FLAG, False):
-            _log.removeHandler(handler)
-            handler.close()
-
-    console = colorlog.StreamHandler(sys.stderr)
-    console.setLevel(console_level)
-    console.setFormatter(
-        colorlog.ColoredFormatter(
-            "%(log_color)s%(asctime)s - %(levelname)s%(reset)s %(message)s",
-            datefmt="%H:%M:%S",
-            log_colors={
-                "DEBUG": "cyan",
-                "INFO": "green",
-                "WARNING": "yellow",
-                "ERROR": "red",
-                "CRITICAL": "red,bg_white",
-            },
-        )
-    )
-    handlers: list[logging.Handler] = [console]
-
-    if log_file:
-        file_handler = logging.FileHandler(log_file, mode="a", encoding="utf-8")
-        file_handler.setLevel(logging.DEBUG)
-        file_handler.setFormatter(
-            _PlainFormatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-        )
-        handlers.append(file_handler)
-
-    for handler in handlers:
-        setattr(handler, _CLI_HANDLER_FLAG, True)
-        _log.addHandler(handler)
-    # The logger must pass the most verbose level any handler wants.
-    _log.setLevel(logging.DEBUG if log_file else console_level)
+    configure_logging(_log, name, log_file, flag=_CLI_HANDLER_FLAG)
 
 
 class _Cli:
@@ -1752,20 +1687,18 @@ def main() -> None:
         eurostat-client data sts_inpr_m --geo DE --nace_r2 C --tidy
         eurostat-client update-csv inpr.csv sts_inpr_m --geo DE --tidy
 
-    Raises:
-        SystemExit: With code 1 after printing a concise message for an expected
-            error (HTTP failure, unknown dimension).
+    An expected error (HTTP failure, unknown dimension) prints a one-line
+    ``Error: ...`` on stderr and exits with code 1; the traceback goes to the
+    log (shown with ``--log-level DEBUG`` and always written to ``--log-file``).
+    A bare ``--tidy`` works before or after other arguments.
     """
-    import fire  # Imported lazily so the library does not load Fire.
-
-    try:
-        fire.Fire(_Cli, name="eurostat-client")
-    except (requests.RequestException, ValueError, KeyError) as exc:
-        # The traceback still goes to the log (shown with --log-level DEBUG and
-        # always written to --log-file).
-        _log.debug("Command failed", exc_info=True)
-        print(f"Error: {exc}", file=sys.stderr)  # ruff: ignore[print] - CLI error output
-        raise SystemExit(1) from exc
+    run(
+        _Cli,
+        name="eurostat-client",
+        logger=_log,
+        expected=(requests.RequestException, ValueError, KeyError),
+        bool_flags=("tidy",),
+    )
 
 
 if __name__ == "__main__":
