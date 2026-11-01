@@ -18,6 +18,20 @@ Layout:
   `__init__.py` re-exports; `__main__.py` enables `python -m`; `py.typed`).
 - `tests/`: network-mocked pytest suite (no API calls by default).
 
+Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
+pinned by git tag in `pyproject.toml`: the package logger, CLI logging
+(`_configure_logging` still validates the level itself, so a numeric
+`--log-level` gets the same message), the `main()` runner, polars conversion
+and Parquet writing. Fix shared bugs there, release a tag, then bump the pin
+here. These stay here because wrapkit's versions behave differently: the HTTP
+session (urllib3 `Retry` adapter, which the tests inspect) and the async retry
+loop (`_retry_delay`: immediate first retry, `0.8 * 2 ** (n - 1)` backoff, DEBUG
+log wording); the tidy reshaping (`_to_tidy` sorts by dimensions, then `unit`,
+then date); Eurostat time-code parsing (`_period_start`: semesters, ISO weeks,
+days, `None` for unknown codes); `_snake`; and the incremental helpers
+(`update_csv` / `new_observations`: text keys via `astype(str)`, numeric
+revision comparison, labels excluded from the key, date-last sort).
+
 The import name is `eurostat_client`. Do not rename it to `eurostat`: that name
 belongs to an unrelated package on PyPI.
 
@@ -80,8 +94,10 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
 - **JSON-stat**: `_tidy` unravels the row-major flat index using the strides of
   `size`; keep it covered by tests when touching it.
 - **Line length**: formatter targets 88; `E501` allows up to 150.
-- **Imports**: fire is imported lazily inside `main()`, and pandas and polars
-  lazily inside the DataFrame helpers (they are optional extras), on purpose.
+- **Imports**: fire is imported lazily (inside wrapkit's CLI helpers), and
+  pandas and polars lazily inside the DataFrame helpers (they are optional
+  extras), on purpose. pandas is installed anyway through wrapkit, but
+  `wrapkit.frames` imports it, so import that module inside the helpers too.
 
 ## Tests
 
@@ -98,6 +114,7 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
   groups in `pyproject.toml`.
 - pandas is the optional `pandas` extra (`[project.optional-dependencies]`); it
   is also in the `dev` group so the tests can exercise `to_dataframe()`.
+  wrapkit depends on pandas and pyarrow, so both are installed in any case.
 - A dependency used only indirectly (not imported) must be added to
   `[tool.deptry.per_rule_ignores] DEP002`.
 

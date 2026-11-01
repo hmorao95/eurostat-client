@@ -10,8 +10,8 @@ keywords = ["eurostat", "json-stat", "statistics", "open-data", "api", "eu"]
 dependencies = [
     "requests>=2.28",
     "urllib3>=1.26",
-    "fire>=0.6",
-    "colorlog>=6.8",
+    # Shared plumbing (CLI logging and runner, polars/Parquet helpers), by tag.
+    "wrapkit @ git+https://github.com/hmorao95/wrapkit@v0.2.0",
     # Backs the AsyncEurostat client.
     "httpx>=0.27",
 ]
@@ -74,6 +74,10 @@ default-groups = ["dev", "typing"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.metadata]
+# wrapkit is installed from GitHub by tag (it is not on PyPI).
+allow-direct-references = true
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/eurostat_client"]
 
@@ -82,8 +86,10 @@ packages = ["src/eurostat_client"]
 # --------------------------------------------------------------------------- #
 [tool.deptry.per_rule_ignores]
 # pyarrow is never imported here: pandas loads it as the Parquet engine (and
-# polars for from_pandas), so it is declared but unused from deptry's view.
-DEP002 = ["pyarrow"]
+# polars for from_pandas), so it is declared but unused from deptry's view. The
+# polars extra is imported by wrapkit's as_polars, not by this package (fire and
+# colorlog also come with wrapkit).
+DEP002 = ["pyarrow", "polars"]
 
 # --------------------------------------------------------------------------- #
 # codespell
@@ -186,7 +192,7 @@ select = [
 ]
 ignore = [
     "multi-line-summary-first-line",    # multi-line docstring summary starts on the second line (house style)
-    "import-outside-top-level", # fire (in main) and pandas (optional) are imported lazily on purpose
+    "import-outside-top-level", # pandas (optional) and wrapkit.frames (imports pandas) are imported lazily on purpose
     "missing-trailing-comma",  # conflicts with ruff-format
     "single-line-implicit-string-concatenation",  # conflicts with ruff-format
 ]
