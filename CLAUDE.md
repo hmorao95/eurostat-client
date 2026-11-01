@@ -18,5 +18,5 @@ Key reminders for this repo:
 - The import name is `eurostat_client`, not `eurostat` (that is a different
   package on PyPI).
 - Releases bump the version in `pyproject.toml`, `CITATION.cff`, the README
-  citation and `uv.lock` together; a GitHub release triggers the publish
-  workflow.
+  citation and `uv.lock` together; releases are GitHub-only (not on
+  PyPI; `publish.yml` is run by hand).

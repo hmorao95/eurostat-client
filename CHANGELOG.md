@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-01
+
 The first versioned release, 0.1.0. It turns the single-file module into an
 installable, typed package with a command-line interface, tests and CI.
 
@@ -91,4 +93,5 @@ installable, typed package with a command-line interface, tests and CI.
 
 - `requirements.txt` (replaced by `pyproject.toml` and `uv.lock`).
 
-[Unreleased]: https://github.com/hmorao95/eurostat-api/commits/main
+[Unreleased]: https://github.com/hmorao95/eurostat-api/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hmorao95/eurostat-api/releases/tag/v0.1.0
