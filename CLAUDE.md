@@ -11,8 +11,7 @@ Key reminders for this repo:
   ruff-format, codespell, deptry, interrogate, mypy, ty, pytest (which also
   checks the version in pyproject, CITATION and the README).
 - Branch, open a PR, squash-merge when CI is green.
-- Commit as the repository owner; never add a Co-Authored-By or AI-authorship
-  trailer to commits, tags or PRs.
+- Commit as the repository owner.
 - The Eurostat API needs no key. Never commit secrets; if a credential is ever
   needed, read it from an environment variable.
 - The import name is `eurostat_client`, not `eurostat` (that is a different
