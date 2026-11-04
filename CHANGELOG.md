@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   a numeric key whether it reads `110` or `110.0` (a key column turns
   float when a fetch has a gap in it), so a revised row replaces the
   stored one instead of being added next to it.
+- `update_csv` and `new_observations` treat a zero-byte stored CSV as no
+  prior extract. They used to raise `EmptyDataError`, because this package
+  reads its stored CSV itself.
 
 ## [0.2.1] - 2026-11-03
 
