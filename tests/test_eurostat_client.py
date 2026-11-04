@@ -624,6 +624,19 @@ def test_update_csv_cycle(tmp_path: Path, shape: str) -> None:
     assert es.update_csv(path, "x", tidy=tidy).empty
 
 
+@pytest.mark.parametrize("shape", ["default", "tidy"])
+def test_update_csv_zero_byte_file_is_a_first_run(tmp_path: Path, shape: str) -> None:
+    """A zero-byte stored CSV counts as no prior extract instead of raising."""
+    tidy = shape == "tidy"
+    es, _ = _client(PAYLOAD_UNITS)
+    path = tmp_path / "x.csv"
+    path.write_bytes(b"")
+    assert len(es.new_observations(path, "x", tidy=tidy)) == 5
+    assert len(es.update_csv(path, "x", tidy=tidy)) == 5
+    assert len(pd.read_csv(path)) == 5
+    assert es.update_csv(path, "x", tidy=tidy).empty
+
+
 def test_update_csv_flag_revision(tmp_path: Path) -> None:
     """A changed status flag alone counts as a revision."""
     es, session = _client(PAYLOAD_UNITS)

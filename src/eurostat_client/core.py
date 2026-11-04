@@ -854,7 +854,8 @@ def _read_existing(
 
     A CSV is read as text (so codes such as ``"01"`` or ``"NA"`` survive), then
     the columns that are numeric or datetime in ``fresh`` are converted back. A
-    DataFrame is copied; a missing file counts as an empty extract.
+    DataFrame is copied; a missing or zero-byte file counts as an empty
+    extract.
 
     Args:
         existing (pd.DataFrame | str | Path): The prior extract or a CSV path.
@@ -869,7 +870,7 @@ def _read_existing(
     if not isinstance(existing, (str, Path)):
         return existing.copy()
     path = Path(existing)
-    if not path.exists():
+    if not path.exists() or path.stat().st_size == 0:
         return fresh.iloc[0:0]
     frame = pd.read_csv(path, dtype=str, keep_default_na=False, na_values=[""])
     for col in fresh.columns:
@@ -978,8 +979,9 @@ def _update_csv(path: Path, fresh: pd.DataFrame) -> pd.DataFrame:
         pd.DataFrame: The new or revised rows (all of ``fresh`` on the first
         run); empty when the file was already up to date.
     """
-    # First run: nothing on disk yet, so write the whole extract.
-    if not path.exists():
+    # First run: nothing on disk yet (or an empty file), so write the whole
+    # extract.
+    if not path.exists() or path.stat().st_size == 0:
         fresh.to_csv(path, index=False)
         _log.info("Created %s with %d rows", path, len(fresh))
         return fresh
