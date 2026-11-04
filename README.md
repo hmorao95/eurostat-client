@@ -272,7 +272,7 @@ deselected by default (run it with `uv run pytest -m live`).
 
 If you use this package, please cite it (see [CITATION.cff](CITATION.cff)):
 
-> Morão, H. (2026). *eurostat-api* (version 0.2.1). https://github.com/hmorao95/eurostat-api
+> Morão, H. (2026). *eurostat-api* (version 0.2.2). https://github.com/hmorao95/eurostat-api
 
 ## License
 
