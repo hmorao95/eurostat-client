@@ -532,8 +532,9 @@ class Eurostat:
         again and upsert on the row key (see :meth:`new_observations`): new
         observations are appended, revised values and flags overwrite the old
         ones, and rows no longer in the fresh pull (e.g. outside a moving
-        ``sinceTimePeriod`` window) are kept. If nothing changed the file is
-        left untouched.
+        ``sinceTimePeriod`` window) are kept. If nothing changed, or the fresh
+        pull has no observations, the file is left untouched (and not created
+        on a first run).
 
         Args:
             path (str | Path): The CSV to create or update in place.
@@ -854,8 +855,8 @@ def _read_existing(
 
     A CSV is read as text (so codes such as ``"01"`` or ``"NA"`` survive), then
     the columns that are numeric or datetime in ``fresh`` are converted back. A
-    DataFrame is copied; a missing or zero-byte file counts as an empty
-    extract.
+    DataFrame is copied; a missing file, a zero-byte one or one without any
+    columns (only blank lines) counts as an empty extract.
 
     Args:
         existing (pd.DataFrame | str | Path): The prior extract or a CSV path.
@@ -872,7 +873,12 @@ def _read_existing(
     path = Path(existing)
     if not path.exists() or path.stat().st_size == 0:
         return fresh.iloc[0:0]
-    frame = pd.read_csv(path, dtype=str, keep_default_na=False, na_values=[""])
+    try:
+        frame = pd.read_csv(path, dtype=str, keep_default_na=False, na_values=[""])
+    except pd.errors.EmptyDataError:
+        # No columns at all (e.g. the blank line an empty first pull used to
+        # write).
+        return fresh.iloc[0:0]
     for col in fresh.columns:
         if col not in frame.columns:
             continue
@@ -909,6 +915,10 @@ def _select_new(
     import pandas as pd
 
     fresh = fresh.reset_index(drop=True)
+    # An empty pull (e.g. polling before new data exists) has nothing new; in
+    # the default shape it has no columns either, so there is no key to join.
+    if fresh.empty:
+        return fresh
     # No history, or a prior extract of another shape: everything is new.
     if existing.empty or any(c not in existing.columns for c in key_cols):
         return fresh
@@ -977,8 +987,13 @@ def _update_csv(path: Path, fresh: pd.DataFrame) -> pd.DataFrame:
 
     Returns:
         pd.DataFrame: The new or revised rows (all of ``fresh`` on the first
-        run); empty when the file was already up to date.
+        run); empty when the file was already up to date or the pull was empty.
     """
+    # An empty pull adds nothing: leave the file as it is (or unwritten, so a
+    # first run does not store an extract without columns).
+    if fresh.empty:
+        _log.info("The fresh pull is empty; %s left as it is", path)
+        return fresh
     # First run: nothing on disk yet (or an empty file), so write the whole
     # extract.
     if not path.exists() or path.stat().st_size == 0:
