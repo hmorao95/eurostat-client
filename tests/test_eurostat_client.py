@@ -637,6 +637,62 @@ def test_update_csv_zero_byte_file_is_a_first_run(tmp_path: Path, shape: str) ->
     assert es.update_csv(path, "x", tidy=tidy).empty
 
 
+# An empty pull (HTTP 200, no observations), as when polling before new data.
+EMPTY_PAYLOAD: dict[str, Any] = {
+    "id": ["geo", "time"],
+    "size": [1, 0],
+    "dimension": {
+        "geo": {"category": {"index": {"DE": 0}}},
+        "time": {"category": {"index": {}}},
+    },
+    "value": {},
+}
+
+
+@pytest.mark.parametrize("shape", ["default", "tidy"])
+def test_update_csv_empty_pull_leaves_file_untouched(
+    tmp_path: Path, shape: str
+) -> None:
+    """An empty fresh pull reports no new rows and leaves the CSV as it is."""
+    tidy = shape == "tidy"
+    es, session = _client(PAYLOAD_UNITS)
+    path = tmp_path / "x.csv"
+    es.update_csv(path, "x", tidy=tidy)
+    written = path.read_text("utf-8")
+    session.payload = EMPTY_PAYLOAD
+    assert es.update_csv(path, "x", tidy=tidy).empty
+    assert es.new_observations(path, "x", tidy=tidy).empty
+    assert path.read_text("utf-8") == written
+
+
+@pytest.mark.parametrize("shape", ["default", "tidy"])
+def test_update_csv_empty_first_pull_writes_nothing(tmp_path: Path, shape: str) -> None:
+    """An empty first pull writes no file, so the next real pull is a first run."""
+    tidy = shape == "tidy"
+    es, session = _client(EMPTY_PAYLOAD)
+    path = tmp_path / "x.csv"
+    assert es.update_csv(path, "x", tidy=tidy).empty
+    assert not path.exists()
+    session.payload = PAYLOAD_UNITS
+    assert len(es.update_csv(path, "x", tidy=tidy)) == 5
+    assert len(pd.read_csv(path)) == 5
+
+
+@pytest.mark.parametrize("shape", ["default", "tidy"])
+def test_update_csv_columnless_file_is_no_prior_extract(
+    tmp_path: Path, shape: str
+) -> None:
+    """A stored CSV without columns (only a blank line) counts as no extract."""
+    tidy = shape == "tidy"
+    es, _ = _client(PAYLOAD_UNITS)
+    path = tmp_path / "x.csv"
+    path.write_text("\n", "utf-8")
+    assert len(es.new_observations(path, "x", tidy=tidy)) == 5
+    assert len(es.update_csv(path, "x", tidy=tidy)) == 5
+    assert len(pd.read_csv(path)) == 5
+    assert es.update_csv(path, "x", tidy=tidy).empty
+
+
 def test_update_csv_flag_revision(tmp_path: Path) -> None:
     """A changed status flag alone counts as a revision."""
     es, session = _client(PAYLOAD_UNITS)

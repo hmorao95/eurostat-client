@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- `update_csv` and `new_observations` no longer crash with "not enough values
+  to unpack" when the fresh pull is empty (HTTP 200 with no observations, e.g.
+  polling before new data exists). They now return no new rows and leave the
+  stored CSV untouched.
+- An empty first `update_csv` run no longer writes a CSV without columns, which
+  made every later run fail with `EmptyDataError` until the file was deleted.
+  Nothing is written now, so the next pull with data is a normal first run; a
+  stored CSV without columns left by an earlier version counts as no prior
+  extract.
+
 ## [0.2.2] - 2026-11-04
 
 ### Changed
