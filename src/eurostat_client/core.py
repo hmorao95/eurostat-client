@@ -569,11 +569,21 @@ def _query(
 
     Returns:
         dict[str, Any]: The query parameters.
+
+    Raises:
+        ValueError: If a filter or parameter is an empty list, which the HTTP
+            layer would silently drop (fetching every category instead).
     """
     params: dict[str, Any] = {"format": "JSON", "lang": lang}
     if filters:
         params.update(filters)
     params.update(extra)
+    for name, value in params.items():
+        # requests and httpx send nothing for an empty list, so ``geo=[]`` would
+        # silently become "every geo"; refuse it instead.
+        if isinstance(value, (list, tuple, set, frozenset)) and not value:
+            msg = f"empty filter list for {name!r}; pass at least one code or omit it"
+            raise ValueError(msg)
     return params
 
 
@@ -712,12 +722,30 @@ def _to_tidy(
 
     Returns:
         pd.DataFrame: The tidy, sorted frame.
+
+    Raises:
+        ValueError: If a time code is not recognised: its ``date`` would be
+            missing, and distinct periods would share one (NaT) key.
     """
     import pandas as pd
 
     dim_ids = [d for d in dims if d not in {time_dim, _UNIT_DIM}]
     names = [_snake(d) for d in dim_ids]
-    dates = pd.Series([_period_start(r.get(time_dim)) for r in rows], dtype=object)
+    starts = [_period_start(r.get(time_dim)) for r in rows]
+    unknown = sorted(
+        {
+            str(r.get(time_dim))
+            for r, start in zip(rows, starts, strict=True)
+            if start is None
+        }
+    )
+    if unknown:
+        msg = (
+            f"unrecognised time codes {', '.join(unknown[:5])} cannot be turned "
+            "into dates; use the default shape (tidy=False), which keeps the codes"
+        )
+        raise ValueError(msg)
+    dates = pd.Series(starts, dtype=object)
     data: dict[str, pd.Series] = {
         "date": pd.to_datetime(dates).astype("datetime64[ns]"),
     }
@@ -1707,14 +1735,14 @@ def main() -> None:
     An expected error (HTTP failure, unknown dimension) prints a one-line
     ``Error: ...`` on stderr and exits with code 1; the traceback goes to the
     log (shown with ``--log-level DEBUG`` and always written to ``--log-file``).
-    A bare ``--tidy`` works before or after other arguments.
+    A bare ``--tidy`` or ``--labels`` works before or after other arguments.
     """
     run(
         _Cli,
         name="eurostat-client",
         logger=_log,
         expected=(requests.RequestException, ValueError, KeyError),
-        bool_flags=("tidy",),
+        bool_flags=("tidy", "labels"),
     )
 
 
