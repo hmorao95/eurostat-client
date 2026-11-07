@@ -801,7 +801,7 @@ requires-dist = [
     { name = "pyarrow", marker = "extra == 'polars'", specifier = ">=15.0" },
     { name = "requests", specifier = ">=2.28" },
     { name = "urllib3", specifier = ">=1.26" },
-    { name = "wrapkit", git = "https://github.com/hmorao95/wrapkit?rev=v0.2.7" },
+    { name = "wrapkit", git = "https://github.com/hmorao95/wrapkit?rev=v0.2.8" },
 ]
 provides-extras = ["pandas", "polars"]
 
@@ -2894,8 +2894,8 @@ wheels = [
 
 [[package]]
 name = "wrapkit"
-version = "0.2.7"
-source = { git = "https://github.com/hmorao95/wrapkit?rev=v0.2.7#d7642e150e9c41df302ab20ddc4a3d00f333c206" }
+version = "0.2.8"
+source = { git = "https://github.com/hmorao95/wrapkit?rev=v0.2.8#2f1535cdcb1aac3d86c4545bbb03006f48313eae" }
 dependencies = [
     { name = "colorlog" },
     { name = "fire" },

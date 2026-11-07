@@ -9,9 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
-- wrapkit is now pinned at v0.2.7 (was v0.2.6). Its one fix, month labels
-  such as `2024-6` in period bounds, is in a part this package does not use,
-  so nothing changes here.
+- wrapkit is now pinned at v0.2.8 (was v0.2.6). A source column whose name has
+  accents or umlauts now gets them spelled out in its snake_case name
+  (`Região` becomes `regiao`, was `regi_o`; `Größe` becomes `groesse`, was
+  `gr_e`), so such a column is renamed.
 
 ### Fixed
 
