@@ -268,6 +268,15 @@ interrogate, strict mypy, ty and pytest), which CI runs on every push. The tests
 use a fake HTTP session and never call the API; the one test marked `live` is
 deselected by default (run it with `uv run pytest -m live`).
 
+In a clone, `uv sync` uses Python 3.12, set in `.python-version` (uv downloads
+it if needed). On Windows, avoid 3.10 and 3.11 in a clone whose path has
+non-ASCII characters, such as `C:\Users\João\...`. Those versions read the
+editable install's `.pth` file in the ANSI code page, so the path comes out
+garbled and `import eurostat_client` fails with `ModuleNotFoundError`. On 3.10,
+setting `PYTHONUTF8=1` fixes it. On 3.11 it does not, so move the clone to an
+ASCII-only path or set `PYTHONPATH=src`. A regular, non-editable install is not
+affected.
+
 ## Citation
 
 If you use this package, please cite it (see [CITATION.cff](CITATION.cff)):
