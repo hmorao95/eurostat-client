@@ -729,7 +729,7 @@ wheels = [
 
 [[package]]
 name = "eurostat-api"
-version = "0.2.2"
+version = "0.2.3"
 source = { editable = "." }
 default-groups = ["dev", "typing"]
 dependencies = [
