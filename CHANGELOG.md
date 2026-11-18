@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- wrapkit is now pinned at
+  [v0.2.9](https://github.com/hmorao95/wrapkit/releases/tag/v0.2.9) (was
+  v0.2.6). Its fixes since then are in parts this package does not use, so
+  nothing changes here. The v0.2.9 security fixes mask API keys in logs and
+  in the CLI's error line (Eurostat needs no key, and this package installs
+  no `RedactFilter`) and harden wrapkit's disk cache (this package has no
+  cache). The v0.2.8 change to `snake` does not reach the columns either:
+  they come from this package's own `_snake`, and Eurostat's dimension ids
+  are ASCII.
+
 ### Fixed
 
 - `update_csv` and `new_observations` no longer crash with "not enough values
