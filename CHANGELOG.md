@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   Nothing is written now, so the next pull with data is a normal first run; a
   stored CSV without columns left by an earlier version counts as no prior
   extract.
+- On Windows, a clone whose path has non-ASCII characters (such as
+  `C:\Users\João\...`) left `eurostat_client` unimportable when `uv sync` built
+  the environment on Python 3.10 or 3.11, which read the editable install's
+  `.pth` file in the ANSI code page. The development environment now defaults
+  to Python 3.12 (`.python-version`), which reads it as UTF-8. CI still runs
+  the checks on 3.10. The README gives workarounds for 3.10 and 3.11.
 
 ## [0.2.2] - 2026-11-04
 
