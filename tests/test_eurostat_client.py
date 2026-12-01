@@ -977,3 +977,39 @@ def test_async_logs_like_sync(caplog: pytest.LogCaptureFixture) -> None:
     assert "GET x" in caplog.text
     assert "HTTP 200 for x" in caplog.text
     assert caplog.text.count("Fetched 2 observations from x") == 2
+
+
+# --------------------------------------------------------------------------- #
+# Low-severity review fixes (2026-11-06)
+# --------------------------------------------------------------------------- #
+def test_main_bare_labels_flag_keeps_dataset(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A bare ``--labels`` before the dataset does not swallow it."""
+    monkeypatch.setattr(Eurostat, "dataset_json", lambda *_a, **_k: PAYLOAD)
+    monkeypatch.setattr(sys, "argv", ["eurostat-client", "data", "--labels", "x"])
+    core.main()
+    rows = json.loads(capsys.readouterr().out)
+    assert rows[0]["geo_label"] == "Germany"
+
+
+@pytest.mark.parametrize(("filters", "extra"), [({"geo": []}, {}), (None, {"geo": ()})])
+def test_empty_filter_list_raises(
+    filters: dict[str, Any] | None, extra: dict[str, Any]
+) -> None:
+    """An empty filter list raises instead of fetching every category."""
+    es, session = _client()
+    with pytest.raises(ValueError, match="empty filter list for 'geo'"):
+        es.data("x", filters, **extra)
+    assert session.calls == []
+
+
+def test_tidy_unknown_time_codes_raise() -> None:
+    """Unrecognised time codes raise rather than collapsing into NaT dates."""
+    time = {"label": "Time", "category": {"index": {"2020-X1": 0, "2020-X2": 1}}}
+    payload = {**PAYLOAD, "dimension": {**PAYLOAD["dimension"], "time": time}}
+    es, _ = _client(payload)
+    with pytest.raises(ValueError, match="unrecognised time codes 2020-X1, 2020-X2"):
+        es.to_dataframe("x", tidy=True)
+    # The default shape keeps the codes and still works.
+    assert es.to_dataframe("x")["time"].tolist() == ["2020-X1", "2020-X2"]

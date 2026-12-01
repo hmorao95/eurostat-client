@@ -14,6 +14,18 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   v0.2.9). Its only fix is to wrapkit's disk cache, and this package has no
   cache, so nothing changes here.
 
+### Fixed
+
+- An empty filter list (`geo=[]`, or `--geo '[]'` on the CLI) now raises
+  `ValueError` instead of being dropped by the HTTP layer, which fetched every
+  category of that dimension.
+- The tidy shape now raises `ValueError` naming any time code it cannot turn
+  into a date, instead of giving those rows a missing (`NaT`) date under which
+  distinct periods shared one key in `update_csv`. The default shape keeps the
+  codes and is unaffected.
+- A bare `--labels` on the CLI no longer swallows the next argument (e.g.
+  `data --labels <dataset>` lost the dataset); it is bound like `--tidy`.
+
 ## [0.2.3] - 2026-11-18
 
 ### Changed
