@@ -35,10 +35,10 @@ Example:
 
 from __future__ import annotations
 
-import asyncio  # Backs the async client's concurrency limit and retry sleeps.
+import asyncio  # Backs the async client's concurrency limit and poll sleeps.
 import json
 import re  # Parses Eurostat time codes and snake-cases dimension ids.
-import time  # Times each request for the debug log.
+import time  # Times each request for the debug log and paces polls.
 from collections.abc import Mapping
 from datetime import datetime
 from math import prod
@@ -47,8 +47,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 
 import httpx  # Async HTTP client backing :class:`AsyncEurostat`.
 import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+from wrapkit import http
 from wrapkit.cli import run
 from wrapkit.io import write_frame
 from wrapkit.log import LOG_LEVELS, PlainFormatter, configure_logging, package_logger
@@ -59,7 +58,15 @@ if TYPE_CHECKING:
     import pandas as pd
     import polars as pl
 
-__all__ = ["BASE", "AsyncEurostat", "Eurostat", "build_session", "main"]
+__all__ = [
+    "BASE",
+    "RATE_LIMIT",
+    "AsyncEurostat",
+    "Eurostat",
+    "ExtractionPendingError",
+    "build_session",
+    "main",
+]
 
 BASE = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data"
 
@@ -78,16 +85,40 @@ _CLI_HANDLER_FLAG = "_eurostat_client_cli_handler"
 # The User-Agent both clients send.
 _USER_AGENT = "eurostat-client/1.0 (+public-data)"
 
-# Retry policy shared by the sync session (urllib3 ``Retry``) and the async
-# client's own retry loop: up to five retries of 429/5xx with exponential backoff.
-_RETRY_TOTAL = 5
-_RETRY_BACKOFF = 0.8
-_RETRY_STATUSES = (429, 500, 502, 503, 504)
-# urllib3 caps a single backoff sleep at two minutes; the async loop does too.
-_RETRY_BACKOFF_MAX = 120.0
+# Eurostat publishes no request rate for the dissemination API. Its fair-use
+# rules for big extractions (concurrent requests, requests per period, extraction
+# cost) carry no numbers and ask scripts to send one request at a time. This
+# client sends at most one request per second, from every client in the process
+# together (sync and async share the key).
+RATE_LIMIT = http.RateLimit(
+    requests_per_second=1.0,
+    source=(
+        "no published limit; client default "
+        "(https://ec.europa.eu/eurostat/web/user-guides/data-browser/"
+        "api-data-access/api-detailed-guidelines/api-statistics, read 2026-12-05)"
+    ),
+)
 
-# Default number of requests the async client keeps in flight at once.
-_DEFAULT_CONCURRENCY = 4
+# The throttle key: every client of this host shares one request budget.
+_THROTTLE_KEY = "ec.europa.eu"
+
+# Retry policy shared by both clients: up to five retries of 429/5xx and
+# transport errors, backing off 0.8 s, 1.6 s, 3.2 s ... (capped at two minutes).
+# A numeric Retry-After on 429/503 is waited out in full up to two minutes;
+# a longer one is not retried and the answer is returned (and raised).
+_RETRY_POLICY = http.RetryPolicy(max_retries=5, backoff=0.8, max_wait=120.0)
+
+# Default number of requests the async client keeps in flight at once. Eurostat
+# asks scripts to send one extraction request at a time, not in parallel.
+_DEFAULT_CONCURRENCY = 1
+
+# A big extraction is answered with a "try again later" warning instead of data
+# (``{"warning": {"status": 413, "label": "ASYNCHRONOUS_RESPONSE. ..."}}``). The
+# client asks again every ``_ASYNC_POLL_INTERVAL`` seconds until the data comes
+# or it has waited ``_ASYNC_TIMEOUT`` seconds in all.
+_ASYNC_LABEL = "ASYNCHRONOUS_RESPONSE"
+_ASYNC_POLL_INTERVAL = 60.0
+_ASYNC_TIMEOUT = 900.0
 
 # Columns of the default (wide-label) frame that hold a measurement rather than
 # identify an observation; everything else except ``<dim>_label`` is the key.
@@ -110,14 +141,28 @@ _PERIOD_RE = re.compile(
 )
 
 
+class ExtractionPendingError(RuntimeError):
+    """
+    Eurostat is still preparing a big extraction after the polling timeout.
+
+    The API answers a request it treats asynchronously with an
+    ``ASYNCHRONOUS_RESPONSE`` warning (status 413) instead of data, and has no
+    callback: the same request must be sent again later. The clients do so every
+    ``async_poll_interval`` seconds; this is raised once ``async_timeout``
+    seconds have passed without data. Sending the same request later picks up
+    the prepared data.
+    """
+
+
 def build_session(
     user_agent: str = _USER_AGENT,
 ) -> requests.Session:
     """
-    Build a ``requests`` session with a User-Agent and automatic retries.
+    Build a ``requests`` session with the client's User-Agent.
 
-    Transient failures (HTTP 429 and 5xx) on ``GET`` requests are retried up to
-    five times with exponential backoff, for both ``https://`` and ``http://``.
+    The session does not retry by itself: :class:`Eurostat` retries each
+    request with ``wrapkit``'s :func:`~wrapkit.http.get_with_retries`, so every
+    attempt waits on the rate limit and a server's ``Retry-After`` is honoured.
 
     Args:
         user_agent (str): The ``User-Agent`` header sent with every request.
@@ -127,16 +172,81 @@ def build_session(
     """
     session = requests.Session()
     session.headers["User-Agent"] = user_agent
-    retry = Retry(
-        total=_RETRY_TOTAL,
-        backoff_factor=_RETRY_BACKOFF,
-        status_forcelist=_RETRY_STATUSES,
-        allowed_methods=frozenset({"GET"}),
-    )
-    adapter = HTTPAdapter(max_retries=retry)
-    session.mount("https://", adapter)
-    session.mount("http://", adapter)
     return session
+
+
+def _pending_warning(payload: object) -> str | None:
+    """
+    Return the API's "treated asynchronously" warning, if ``payload`` is one.
+
+    Args:
+        payload (object): A decoded JSON answer (or ``None`` when the body was
+            not JSON).
+
+    Returns:
+        str | None: The warning's label, or ``None`` for any other answer.
+    """
+    if not isinstance(payload, dict):
+        return None
+    warning = payload.get("warning")
+    if not isinstance(warning, dict):
+        return None
+    label = str(warning.get("label", ""))
+    return label if label.startswith(_ASYNC_LABEL) else None
+
+
+def _json_or_none(resp: requests.Response | httpx.Response) -> Any:  # ruff: ignore[any-type] - decoded JSON has no static type
+    """
+    Decode a response body as JSON, or return ``None`` when it is not JSON.
+
+    Args:
+        resp (requests.Response | httpx.Response): The response.
+
+    Returns:
+        Any: The decoded body, or ``None``.
+    """
+    try:
+        return resp.json()
+    except ValueError:  # requests' and httpx's JSON errors are ValueErrors
+        return None
+
+
+def _check_poll_args(interval: float, timeout: float) -> None:
+    """
+    Validate the polling settings for asynchronous answers.
+
+    Args:
+        interval (float): Seconds between two polls.
+        timeout (float): Most seconds to wait between polls; ``0`` raises at
+            once.
+
+    Raises:
+        ValueError: If ``interval`` is not positive or ``timeout`` is negative.
+    """
+    if not interval > 0:
+        msg = f"async_poll_interval must be positive, got {interval!r}."
+        raise ValueError(msg)
+    if not timeout >= 0:
+        msg = f"async_timeout must be zero or positive, got {timeout!r}."
+        raise ValueError(msg)
+
+
+def _pending_message(dataset: str, label: str, timeout: float) -> str:
+    """
+    Build the message of :class:`ExtractionPendingError`.
+
+    Args:
+        dataset (str): The dataset code.
+        label (str): The API's warning label.
+        timeout (float): How long the client waited to poll, in seconds.
+
+    Returns:
+        str: The message.
+    """
+    return (
+        f"Eurostat is still preparing {dataset} after {timeout:g} s ({label}). "
+        "Send the same request again later, or raise async_timeout."
+    )
 
 
 class Eurostat:
@@ -145,24 +255,35 @@ class Eurostat:
 
     The API is public and needs no key. Every request goes through
     :meth:`dataset_json`, which adds ``format=JSON`` and the client language.
+    Each attempt (retries and polls included) waits on a throttle that keeps
+    to :data:`RATE_LIMIT`, shared with every other client in the process.
 
     Attributes:
         base (str): The dissemination API data endpoint, without trailing slash.
         session (requests.Session): The HTTP session used for every request.
         timeout (int): The per-request timeout in seconds.
         lang (str): The label language (``en``, ``fr`` or ``de``).
+        throttle (wrapkit.http.Throttle): Spaces the requests.
+        async_poll_interval (float): Seconds between two polls of an extraction
+            Eurostat treats asynchronously.
+        async_timeout (float): Most seconds to spend waiting between polls
+            before raising :class:`ExtractionPendingError`.
     """
 
     # The async counterpart, also reachable as ``Eurostat.AsyncAPI`` (assigned
     # below the class definition of :class:`AsyncEurostat`).
     AsyncAPI: ClassVar[type[AsyncEurostat]]
 
-    def __init__(
+    def __init__(  # ruff: ignore[too-many-arguments] - keyword-only rate and polling knobs
         self,
         base: str = BASE,
         session: requests.Session | None = None,
         timeout: int = 90,
         lang: str = "en",
+        *,
+        requests_per_second: float | None = None,
+        async_poll_interval: float = _ASYNC_POLL_INTERVAL,
+        async_timeout: float = _ASYNC_TIMEOUT,
     ) -> None:
         """
         Create a client.
@@ -173,11 +294,30 @@ class Eurostat:
                 is built with :func:`build_session`.
             timeout (int): The per-request timeout in seconds.
             lang (str): The label language sent as the ``lang`` parameter.
-        """
+            requests_per_second (float | None): A slower rate than
+                :data:`RATE_LIMIT` (one request per second); ``None`` or ``0``
+                means the limit itself. The throttle cannot be turned off.
+            async_poll_interval (float): Seconds between two polls when Eurostat
+                answers "treated asynchronously, try again later".
+            async_timeout (float): Most seconds to spend waiting between polls
+                before raising :class:`ExtractionPendingError`; ``0`` raises at
+                once.
+
+        Raises:
+            wrapkit.http.RateLimitError: If ``requests_per_second`` is faster
+                than :data:`RATE_LIMIT`.
+            ValueError: If the polling settings are not positive.
+        """  # ruff: ignore[docstring-extraneous-exception] - raised by wrapkit.http.Throttle and _check_poll_args
+        _check_poll_args(async_poll_interval, async_timeout)
         self.base = base.rstrip("/")
         self.session = session or build_session()
         self.timeout = timeout
         self.lang = lang
+        self.throttle = http.Throttle(
+            requests_per_second, _log, limit=RATE_LIMIT, key=_THROTTLE_KEY
+        )
+        self.async_poll_interval = async_poll_interval
+        self.async_timeout = async_timeout
 
     # ---- raw fetch -----------------------------------------------------
 
@@ -199,25 +339,52 @@ class Eurostat:
 
         Returns:
             dict[str, Any]: The decoded JSON-stat payload.
+
+        Raises:
+            ExtractionPendingError: If Eurostat still treats the request
+                asynchronously after ``async_timeout`` seconds of polling.
         """
         params = _query(self.lang, filters, extra)
-        # The API needs no key, so the full query is safe to log. Retries of
-        # transient errors happen inside the session's adapter (``urllib3`` logs
-        # them on its own loggers), so the elapsed time includes any backoff.
-        _log.debug("GET %s %s", dataset, params)
-        started = time.monotonic()
-        resp = self.session.get(
-            f"{self.base}/{dataset}", params=params, timeout=self.timeout
-        )
-        _log.debug(
-            "HTTP %s for %s in %.2fs",
-            resp.status_code,
-            dataset,
-            time.monotonic() - started,
-        )
+        waited = 0.0  # seconds spent waiting to poll again
+        while True:
+            # The API needs no key, so the full query is safe to log. The
+            # elapsed time includes any retry backoff and throttle wait.
+            _log.debug("GET %s %s", dataset, params)
+            started = time.monotonic()
+            resp = http.get_with_retries(
+                self.session,
+                f"{self.base}/{dataset}",
+                policy=_RETRY_POLICY,
+                throttle=self.throttle,
+                logger=_log,
+                label=dataset,
+                params=params,
+                timeout=self.timeout,
+            )
+            _log.debug(
+                "HTTP %s for %s in %.2fs",
+                resp.status_code,
+                dataset,
+                time.monotonic() - started,
+            )
+            body = _json_or_none(resp)
+            label = _pending_warning(body)
+            if label is None:
+                break
+            if waited + self.async_poll_interval > self.async_timeout:
+                msg = _pending_message(dataset, label, self.async_timeout)
+                raise ExtractionPendingError(msg)
+            _log.info(
+                "%s is treated asynchronously; asking again in %gs",
+                dataset,
+                self.async_poll_interval,
+            )
+            time.sleep(self.async_poll_interval)
+            waited += self.async_poll_interval
         # Raises requests.HTTPError for 4xx/5xx responses.
         resp.raise_for_status()
-        payload: dict[str, Any] = resp.json()
+        # A body that is not JSON raises its decode error here.
+        payload: dict[str, Any] = resp.json() if body is None else body
         return payload
 
     # ---- tidy observations --------------------------------------------
@@ -1101,32 +1268,6 @@ def _tidy(payload: dict[str, Any], *, include_labels: bool) -> Iterator[dict[str
 # --------------------------------------------------------------------------- #
 
 
-def _retry_delay(attempt: int, resp: httpx.Response | None) -> float:
-    """
-    Return how long to wait before retry number ``attempt`` (1-based).
-
-    Mirrors urllib3's ``Retry`` as configured by :func:`build_session`: a
-    numeric ``Retry-After`` header (on 429/503) wins; otherwise the first retry
-    is immediate and later ones back off exponentially,
-    ``0.8 * 2 ** (attempt - 1)`` seconds, capped at two minutes.
-
-    Args:
-        attempt (int): The retry about to be made, starting at 1.
-        resp (httpx.Response | None): The failed response, or ``None`` after a
-            transport error.
-
-    Returns:
-        float: The delay in seconds.
-    """
-    if resp is not None and resp.status_code in {429, 503}:
-        header = resp.headers.get("Retry-After", "").strip()
-        if header.isdigit():
-            return float(header)
-    if attempt <= 1:
-        return 0.0
-    return min(_RETRY_BACKOFF * 2.0 ** (attempt - 1), _RETRY_BACKOFF_MAX)
-
-
 class AsyncEurostat:
     """
     Async counterpart of :class:`Eurostat`, backed by ``httpx.AsyncClient``.
@@ -1135,14 +1276,15 @@ class AsyncEurostat:
     :meth:`iter_data`, :meth:`data`, :meth:`dimensions`, :meth:`to_dataframe`
     with ``tidy`` / ``as_polars``, and :meth:`to_dataframes`) with the same
     arguments and output, but every network method is a coroutine. At most
-    ``max_concurrency`` requests are in flight at once, so
-    :meth:`to_dataframes` (or your own ``asyncio.gather``) fetches many datasets
-    concurrently without flooding the API. Transient failures (HTTP 429 and
-    5xx, connection errors) are retried with the sync session's policy.
+    ``max_concurrency`` requests are in flight at once (one by default, as
+    Eurostat asks), and every attempt waits on the same rate limit as the sync
+    client (:data:`RATE_LIMIT`, one budget for both). Transient failures (HTTP
+    429 and 5xx, connection errors) are retried with the sync client's policy,
+    and an extraction Eurostat treats asynchronously is polled the same way.
 
-    The sync client has no disk cache and no throttle, so neither has this one.
-    The API needs no key, so there is nothing to redact from ``httpx``'s INFO
-    request log lines.
+    The sync client has no disk cache, so neither has this one. The API needs
+    no key, so there is nothing to redact from ``httpx``'s INFO request log
+    lines.
 
     Use it as an async context manager so the HTTP client is closed (or call
     :meth:`aclose`)::
@@ -1160,6 +1302,11 @@ class AsyncEurostat:
         timeout (float): The per-request timeout in seconds.
         lang (str): The label language (``en``, ``fr`` or ``de``).
         max_concurrency (int): The most requests in flight at once.
+        throttle (wrapkit.http.AsyncThrottle): Spaces the requests.
+        async_poll_interval (float): Seconds between two polls of an extraction
+            Eurostat treats asynchronously.
+        async_timeout (float): Most seconds to spend waiting between polls
+            before raising :class:`ExtractionPendingError`.
     """
 
     def __init__(  # ruff: ignore[too-many-arguments] - mirrors Eurostat's constructor plus keyword-only async knobs
@@ -1171,6 +1318,9 @@ class AsyncEurostat:
         *,
         max_concurrency: int = _DEFAULT_CONCURRENCY,
         user_agent: str = _USER_AGENT,
+        requests_per_second: float | None = None,
+        async_poll_interval: float = _ASYNC_POLL_INTERVAL,
+        async_timeout: float = _ASYNC_TIMEOUT,
     ) -> None:
         """
         Create an async client.
@@ -1184,13 +1334,26 @@ class AsyncEurostat:
             lang (str): The label language sent as the ``lang`` parameter.
             max_concurrency (int): The most requests in flight at once.
             user_agent (str): The ``User-Agent`` of a client created here.
+            requests_per_second (float | None): As for :class:`Eurostat`: only
+                slower than :data:`RATE_LIMIT`; ``None`` means the limit.
+            async_poll_interval (float): As for :class:`Eurostat`.
+            async_timeout (float): As for :class:`Eurostat`.
 
         Raises:
-            ValueError: If ``max_concurrency`` is not positive.
-        """
+            ValueError: If ``max_concurrency`` is not positive, or the polling
+                settings are not positive.
+            wrapkit.http.RateLimitError: If ``requests_per_second`` is faster
+                than :data:`RATE_LIMIT`.
+        """  # ruff: ignore[docstring-extraneous-exception] - RateLimitError is raised by wrapkit.http.AsyncThrottle
         if max_concurrency < 1:
             msg = f"max_concurrency must be at least 1, got {max_concurrency}."
             raise ValueError(msg)
+        _check_poll_args(async_poll_interval, async_timeout)
+        self.throttle = http.AsyncThrottle(
+            requests_per_second, _log, limit=RATE_LIMIT, key=_THROTTLE_KEY
+        )
+        self.async_poll_interval = async_poll_interval
+        self.async_timeout = async_timeout
         self.base = base.rstrip("/")
         self.timeout = timeout
         self.lang = lang
@@ -1232,48 +1395,6 @@ class AsyncEurostat:
             self._owns_client = True
         return self._client
 
-    async def _get(self, url: str, params: dict[str, Any]) -> httpx.Response:
-        """
-        GET a URL, retrying 429/5xx responses and transport errors.
-
-        Args:
-            url (str): The resource URL.
-            params (dict[str, Any]): Query parameters (lists become repeated
-                keys).
-
-        Returns:
-            httpx.Response: The final response, not yet checked for an error
-            status.
-
-        Raises:
-            httpx.TransportError: If the request still fails at the transport
-                level after the last retry.
-        """
-        client = self._http()
-        attempt = 0
-        while True:
-            resp: httpx.Response | None
-            try:
-                resp = await client.get(url, params=params, timeout=self.timeout)
-            except httpx.TransportError:
-                if attempt >= _RETRY_TOTAL:
-                    raise
-                resp = None
-            else:
-                if resp.status_code not in _RETRY_STATUSES or attempt >= _RETRY_TOTAL:
-                    return resp
-            attempt += 1
-            delay = _retry_delay(attempt, resp)
-            _log.debug(
-                "Retry %d/%d for %s in %.2fs (%s)",
-                attempt,
-                _RETRY_TOTAL,
-                url,
-                delay,
-                "transport error" if resp is None else f"HTTP {resp.status_code}",
-            )
-            await asyncio.sleep(delay)
-
     async def dataset_json(
         self, dataset: str, filters: dict[str, Any] | None = None, **extra: Any
     ) -> dict[str, Any]:
@@ -1287,21 +1408,53 @@ class AsyncEurostat:
 
         Returns:
             dict[str, Any]: The decoded JSON-stat payload.
+
+        Raises:
+            ExtractionPendingError: If Eurostat still treats the request
+                asynchronously after ``async_timeout`` seconds of polling.
         """
         params = _query(self.lang, filters, extra)
-        async with self._semaphore:
-            _log.debug("GET %s %s", dataset, params)
-            started = time.monotonic()
-            resp = await self._get(f"{self.base}/{dataset}", params)
-            _log.debug(
-                "HTTP %s for %s in %.2fs",
-                resp.status_code,
+        waited = 0.0  # seconds spent waiting to poll again
+        while True:
+            # The slot is held for one fetch (with its retries), not while
+            # waiting to poll again.
+            async with self._semaphore:
+                _log.debug("GET %s %s", dataset, params)
+                started = time.monotonic()
+                resp = await http.aget_with_retries(
+                    self._http(),
+                    f"{self.base}/{dataset}",
+                    policy=_RETRY_POLICY,
+                    throttle=self.throttle,
+                    logger=_log,
+                    label=dataset,
+                    params=params,
+                    timeout=self.timeout,
+                )
+                _log.debug(
+                    "HTTP %s for %s in %.2fs",
+                    resp.status_code,
+                    dataset,
+                    time.monotonic() - started,
+                )
+            body = _json_or_none(resp)
+            label = _pending_warning(body)
+            if label is None:
+                break
+            if waited + self.async_poll_interval > self.async_timeout:
+                msg = _pending_message(dataset, label, self.async_timeout)
+                raise ExtractionPendingError(msg)
+            _log.info(
+                "%s is treated asynchronously; asking again in %gs",
                 dataset,
-                time.monotonic() - started,
+                self.async_poll_interval,
             )
+            await asyncio.sleep(self.async_poll_interval)
+            waited += self.async_poll_interval
         # Raises httpx.HTTPStatusError for 4xx/5xx responses.
         resp.raise_for_status()
-        payload: dict[str, Any] = resp.json()
+        # A body that is not JSON raises its decode error here.
+        payload: dict[str, Any] = resp.json() if body is None else body
         return payload
 
     async def iter_data(

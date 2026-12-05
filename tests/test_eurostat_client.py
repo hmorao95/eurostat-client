@@ -15,6 +15,7 @@ import logging
 import re
 import runpy
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,9 +26,18 @@ import polars as pl
 import pytest
 import requests
 from requests.adapters import HTTPAdapter
+from wrapkit import http
 
 import eurostat_client
-from eurostat_client import BASE, AsyncEurostat, Eurostat, build_session, core
+from eurostat_client import (
+    BASE,
+    RATE_LIMIT,
+    AsyncEurostat,
+    Eurostat,
+    ExtractionPendingError,
+    build_session,
+    core,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -52,6 +62,28 @@ PAYLOAD: dict[str, Any] = {
     },
     "value": {"0": 10, "3": 40},
     "status": {"3": "p"},
+}
+
+
+@pytest.fixture(autouse=True)
+def _instant_throttle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Never sleep in the throttle, and give each test a fresh request history.
+
+    The throttle still runs (and records each request); only its one-second
+    wait is skipped, so the tests stay fast. ``test_throttle_spaces_requests``
+    checks the real spacing.
+    """
+    monkeypatch.setattr(http, "_SHARED", {})
+    monkeypatch.setattr(http.Throttle, "_shortfall", lambda _self: 0.0)
+
+
+_PENDING = {
+    "warning": {
+        "status": 413,
+        "label": "ASYNCHRONOUS_RESPONSE. Your request will be treated "
+        "asynchronously. Please try again later.",
+    }
 }
 
 
@@ -87,6 +119,27 @@ class _FakeSession(requests.Session):
         """Record the request and return the canned response."""
         self.calls.append((str(url), kwargs["params"], kwargs["timeout"]))
         return _FakeResponse(self.payload, self.status)
+
+
+class _SequenceSession(_FakeSession):
+    """A fake session that serves a list of ``(status, payload, headers)``."""
+
+    def __init__(
+        self, answers: list[tuple[int, dict[str, Any], dict[str, str]]]
+    ) -> None:
+        """Store the answers, served in order (the last one repeats)."""
+        super().__init__()
+        self.answers = answers
+
+    def get(self, url: str | bytes, **kwargs: Any) -> requests.Response:
+        """Record the request and serve the next answer."""
+        self.calls.append((str(url), kwargs["params"], kwargs["timeout"]))
+        status, payload, headers = self.answers[
+            min(len(self.calls), len(self.answers)) - 1
+        ]
+        resp = _FakeResponse(payload, status)
+        resp.headers.update(headers)
+        return resp
 
 
 def _client(
@@ -128,15 +181,17 @@ def test_list_values_skip_nulls() -> None:
 
 
 def test_client_base_and_session() -> None:
-    """The default client targets the data endpoint with a retrying session."""
+    """The default client targets the data endpoint; retries are wrapkit's."""
     es = Eurostat()
     assert es.base.endswith("/data")
     assert es.lang == "en"
     session = build_session()
     assert "eurostat-client" in str(session.headers["User-Agent"])
+    # The session itself does not retry: get_with_retries does, throttled.
     adapter = session.get_adapter("https://example.org")
     assert isinstance(adapter, HTTPAdapter)
-    assert adapter.max_retries.total == 5
+    assert adapter.max_retries.total == 0
+    assert core._RETRY_POLICY.max_retries == 5
 
 
 def test_dataset_json_builds_request() -> None:
@@ -389,8 +444,10 @@ def test_public_api() -> None:
     """The package re-exports the public names."""
     assert eurostat_client.__all__ == [
         "BASE",
+        "RATE_LIMIT",
         "AsyncEurostat",
         "Eurostat",
+        "ExtractionPendingError",
         "build_session",
         "main",
     ]
@@ -922,6 +979,7 @@ def test_async_retries(monkeypatch: pytest.MonkeyPatch) -> None:
         await real_sleep(0)
 
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(http, "_jitter", lambda: 1.0)
     attempts = {"n": 0}
 
     def flaky(request: httpx.Request) -> httpx.Response:
@@ -946,21 +1004,182 @@ def test_async_retries(monkeypatch: pytest.MonkeyPatch) -> None:
         async with AsyncEurostat(client=client) as aes:
             return await aes.dataset_json("x")
 
+    turns = {"n": 0}
+    real_turn = http.AsyncThrottle.await_turn
+
+    async def counted(self: http.AsyncThrottle) -> None:
+        """Count every wait on the throttle."""
+        turns["n"] += 1
+        await real_turn(self)
+
+    monkeypatch.setattr(http.AsyncThrottle, "await_turn", counted)
     assert asyncio.run(run(flaky)) == PAYLOAD
-    assert sleeps == [0.0, 7.0]
+    assert sleeps == [0.8, 7.0]
+    assert turns["n"] == 3  # every attempt waited on the throttle
     sleeps.clear()
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(run(always_500))
-    assert sleeps == [0.0, 1.6, 3.2, 6.4, 12.8]
+    assert sleeps == [0.8, 1.6, 3.2, 6.4, 12.8]
     with pytest.raises(httpx.ConnectError):
         asyncio.run(run(always_down))
 
 
-def test_retry_delay_cap_and_header() -> None:
-    """Backoff is capped; a non-numeric ``Retry-After`` is ignored."""
-    assert core._retry_delay(20, None) == core._RETRY_BACKOFF_MAX
-    resp = httpx.Response(503, headers={"Retry-After": "soon"})
-    assert core._retry_delay(1, resp) == pytest.approx(0.0)
+def _count_waits(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Count calls to the sync throttle's ``wait``; return the live counter."""
+    waits = {"n": 0}
+    real_wait = http.Throttle.wait
+
+    def counted(self: http.Throttle) -> None:
+        """Count, then wait as usual."""
+        waits["n"] += 1
+        real_wait(self)
+
+    monkeypatch.setattr(http.Throttle, "wait", counted)
+    return waits
+
+
+def test_sync_retries_are_throttled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sync retries wait on the throttle and honour ``Retry-After`` in full."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    monkeypatch.setattr(http, "_jitter", lambda: 1.0)
+    waits = _count_waits(monkeypatch)
+    session = _SequenceSession(
+        [(503, {}, {}), (429, {}, {"Retry-After": "90"}), (200, PAYLOAD, {})]
+    )
+    es = Eurostat(session=session)
+    assert es.dataset_json("x") == PAYLOAD
+    assert sleeps == [0.8, 90.0]
+    assert waits["n"] == 3
+    # A Retry-After beyond two minutes is not retried: the 429 is raised.
+    session = _SequenceSession([(429, {}, {"Retry-After": "600"})])
+    with pytest.raises(requests.HTTPError):
+        Eurostat(session=session).dataset_json("x")
+    assert len(session.calls) == 1
+
+
+def test_rate_limit_defaults_and_ceiling() -> None:
+    """Both clients keep to one request per second and cannot go faster."""
+    assert RATE_LIMIT.interval == pytest.approx(1.0)
+    assert "no published limit" in RATE_LIMIT.source
+    one = pytest.approx(1.0)
+    for rate in (None, 0):
+        assert Eurostat(requests_per_second=rate).throttle.interval == one
+        assert AsyncEurostat(requests_per_second=rate).throttle.interval == one
+    slow = AsyncEurostat(requests_per_second=0.25).throttle.interval
+    assert Eurostat(requests_per_second=0.5).throttle.interval == pytest.approx(2.0)
+    assert slow == pytest.approx(4.0)
+    with pytest.raises(http.RateLimitError):
+        Eurostat(requests_per_second=2)
+    with pytest.raises(http.RateLimitError):
+        AsyncEurostat(requests_per_second=1.5)
+    # Sync and async clients draw on one budget.
+    assert Eurostat().throttle._state is AsyncEurostat().throttle._state
+    assert AsyncEurostat().max_concurrency == 1
+
+
+def test_throttle_spaces_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Back-to-back requests are spaced by the limit's one second."""
+    monkeypatch.undo()  # the real shortfall, not the autouse stub
+    monkeypatch.setattr(http, "_SHARED", {})
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    es, _ = _client()
+    es.data("x")
+    es.data("x")
+    assert len(sleeps) == 1
+    assert 0.9 < sleeps[0] <= 1.0
+
+
+def test_every_sync_path_is_throttled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Data, dimensions, frames and update helpers all wait on the throttle."""
+    waits = _count_waits(monkeypatch)
+    es, session = _client()
+    es.data("x")
+    es.dimensions("x")
+    es.to_dataframe("x")
+    es.to_dataframes(["a", "b"])
+    assert waits["n"] == len(session.calls) == 5
+
+
+def test_sync_polls_asynchronous_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An ASYNCHRONOUS_RESPONSE is asked again after the poll interval."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)
+    waits = _count_waits(monkeypatch)
+    session = _SequenceSession(
+        [(413, _PENDING, {}), (200, _PENDING, {}), (200, PAYLOAD, {})]
+    )
+    es = Eurostat(session=session, async_poll_interval=30, async_timeout=60)
+    assert es.dataset_json("x") == PAYLOAD
+    assert sleeps == [30, 30]
+    assert waits["n"] == 3
+    # Still pending once the waits would pass the timeout: a clear error.
+    session = _SequenceSession([(413, _PENDING, {})])
+    es = Eurostat(session=session, async_poll_interval=30, async_timeout=45)
+    with pytest.raises(ExtractionPendingError, match="still preparing x after 45"):
+        es.dataset_json("x")
+    assert len(session.calls) == 2
+    # async_timeout=0 raises at once.
+    session = _SequenceSession([(413, _PENDING, {})])
+    with pytest.raises(ExtractionPendingError):
+        Eurostat(session=session, async_timeout=0).dataset_json("x")
+    assert len(session.calls) == 1
+    # A 413 that is an error, not the warning, is raised as such.
+    session = _SequenceSession([(413, {"error": {"status": 413}}, {})])
+    with pytest.raises(requests.HTTPError):
+        Eurostat(session=session).dataset_json("x")
+
+
+def test_async_polls_asynchronous_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The async client polls the same way and frees its slot meanwhile."""
+    sleeps: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(delay: float) -> None:
+        """Record the delay instead of waiting it out."""
+        sleeps.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    answers = [httpx.Response(413, json=_PENDING), httpx.Response(200, json=PAYLOAD)]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    async def run(timeout: float) -> dict[str, Any]:
+        """Fetch one payload."""
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        async with AsyncEurostat(
+            client=client, async_poll_interval=20, async_timeout=timeout
+        ) as aes:
+            return await aes.dataset_json("x")
+
+    assert asyncio.run(run(20)) == PAYLOAD
+    assert sleeps == [20]
+    answers[:] = [httpx.Response(413, json=_PENDING)]
+    with pytest.raises(ExtractionPendingError):
+        asyncio.run(run(10))
+
+
+def test_bad_poll_settings() -> None:
+    """Polling settings are checked by both clients."""
+    with pytest.raises(ValueError, match="async_poll_interval"):
+        Eurostat(async_poll_interval=0)
+    with pytest.raises(ValueError, match="async_timeout"):
+        Eurostat(async_timeout=-1)
+    with pytest.raises(ValueError, match="async_poll_interval"):
+        AsyncEurostat(async_poll_interval=-5)
+    with pytest.raises(ValueError, match="async_timeout"):
+        AsyncEurostat(async_timeout=-1)
+
+
+def test_pending_warning_shapes() -> None:
+    """Only the ASYNCHRONOUS_RESPONSE warning counts as pending."""
+    assert core._pending_warning(_PENDING) is not None
+    assert core._pending_warning(None) is None
+    assert core._pending_warning({"warning": "x"}) is None
+    assert core._pending_warning({"warning": {"label": "OTHER"}}) is None
 
 
 def test_async_logs_like_sync(caplog: pytest.LogCaptureFixture) -> None:

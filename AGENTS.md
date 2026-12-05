@@ -21,12 +21,11 @@ Layout:
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
 pinned by git tag in `pyproject.toml`: the package logger, CLI logging
 (`_configure_logging` still validates the level itself, so a numeric
-`--log-level` gets the same message), the `main()` runner, polars conversion
-and Parquet writing. Fix shared bugs there, release a tag, then bump the pin
-here. These stay here because wrapkit's versions behave differently: the HTTP
-session (urllib3 `Retry` adapter, which the tests inspect) and the async retry
-loop (`_retry_delay`: immediate first retry, `0.8 * 2 ** (n - 1)` backoff, DEBUG
-log wording); the tidy reshaping (`_to_tidy` sorts by dimensions, then `unit`,
+`--log-level` gets the same message), the `main()` runner, polars conversion,
+Parquet writing, and the HTTP layer (`RateLimit`, `Throttle`/`AsyncThrottle`,
+`get_with_retries`/`aget_with_retries`). Fix shared bugs there, release a tag,
+then bump the pin here. These stay here because wrapkit's versions behave
+differently: the tidy reshaping (`_to_tidy` sorts by dimensions, then `unit`,
 then date); Eurostat time-code parsing (`_period_start`: semesters, ISO weeks,
 days, `None` for unknown codes); `_snake`; and the incremental helpers
 (`update_csv` / `new_observations`: text keys via `astype(str)`, numeric
@@ -99,10 +98,17 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
 - **Exceptions**: assign the message to a `msg` variable, then `raise` (ruff
   `EM`). User-facing messages are fine.
 - **HTTP**: every request goes through `Eurostat.dataset_json`, the single choke
-  point, on a session from `build_session()` (retries on 429/5xx). The async
-  client's choke point is `AsyncEurostat.dataset_json` (httpx, the same retry
-  policy, a semaphore for `max_concurrency`). Tests stub `session.get` (sync)
-  or use `httpx.MockTransport` (async); never hit the network in tests.
+  point, via wrapkit's `get_with_retries` (`_RETRY_POLICY`) on a session from
+  `build_session()` (User-Agent only, no urllib3 retries, so every attempt
+  waits on the throttle). The async client's choke point is
+  `AsyncEurostat.dataset_json` (httpx, `aget_with_retries`, a semaphore for
+  `max_concurrency`, default 1). Both throttles are built with
+  `limit=RATE_LIMIT, key="ec.europa.eu"`, so they share one budget; never add
+  a request path that bypasses them. An `ASYNCHRONOUS_RESPONSE` warning is
+  polled (`async_poll_interval`, `async_timeout`) and then raises
+  `ExtractionPendingError`. Tests stub `session.get` (sync) or use
+  `httpx.MockTransport` (async); never hit the network in tests. An autouse
+  fixture skips the throttle's sleep.
 - **JSON-stat**: `_tidy` unravels the row-major flat index using the strides of
   `size`; keep it covered by tests when touching it.
 - **Line length**: formatter targets 88; `E501` allows up to 150.

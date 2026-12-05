@@ -22,7 +22,9 @@ dimension's category, so instead of a packed array you get rows like
   `to_parquet`.
 - An async client, {py:class}`~eurostat_client.AsyncEurostat`, fetches many
   datasets concurrently.
-- Retries transient failures (HTTP 429 and 5xx) with exponential backoff.
+- Keeps to one request per second, retries transient failures (HTTP 429 and
+  5xx) with exponential backoff, and polls extractions Eurostat prepares
+  asynchronously.
 
 The API is public: no key or account is needed.
 
