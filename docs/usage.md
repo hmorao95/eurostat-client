@@ -122,8 +122,10 @@ Parquet needs `pyarrow`, which is part of the `pandas` extra.
 the read methods over [httpx](https://www.python-httpx.org/), with the same
 arguments and output.
 {py:meth}`~eurostat_client.AsyncEurostat.to_dataframes` fetches several
-datasets concurrently, keeping at most `max_concurrency` (default 4) requests in
-flight; failed requests are retried like the sync session (429/5xx, backoff).
+datasets concurrently, keeping at most `max_concurrency` (default 1, as
+Eurostat asks) requests in flight; every request waits on the same rate limit
+as the sync client, and failed requests are retried the same way (429/5xx,
+backoff).
 
 ```python
 import asyncio
@@ -132,7 +134,7 @@ from eurostat_client import AsyncEurostat
 
 
 async def main() -> None:
-    async with AsyncEurostat(max_concurrency=4) as es:
+    async with AsyncEurostat() as es:
         frames = await es.to_dataframes(
             {
                 "sts_inpr_m": {"geo": "DE", "nace_r2": "C"},
@@ -149,12 +151,43 @@ The sync client has the same
 {py:meth}`~eurostat_client.Eurostat.to_dataframes`, fetching one dataset after
 another.
 
-## Retries
+## Request limits
 
-Transient failures (HTTP 429 and 5xx) are retried with exponential backoff. The
-sync client's `requests` session comes from
-{py:func}`~eurostat_client.build_session`, which mounts the retry policy and
-sets a User-Agent; the async client retries the same statuses.
+Eurostat publishes no request rate for the dissemination API ([API
+Statistics guide](https://ec.europa.eu/eurostat/web/user-guides/data-browser/api-data-access/api-detailed-guidelines/api-statistics),
+read 5 December 2026). Its [fair-use
+rules](https://ec.europa.eu/eurostat/web/user-guides/data-browser/api-data-access/api-detailed-guidelines/asynchronous-api)
+for big extractions count concurrent requests, requests per period and
+extraction cost, give no numbers, and ask scripts to send one request at a
+time.
+
+This client sends at most **one request per second**. Every attempt waits its
+turn: retries, polls and the async client's requests included. `Eurostat` and
+`AsyncEurostat` in one process share that budget, and `AsyncEurostat` keeps one
+request in flight by default (`max_concurrency=1`). To go slower, pass
+`requests_per_second=0.5` (or less) to either client. Asking for more than one
+per second raises `RateLimitError` (from `wrapkit.http`), and `None` or `0`
+means the limit itself: the throttle cannot be turned off. The budget is per
+process: separate processes are not coordinated, so several running at once
+together go faster than one request per second.
+
+Transient failures (HTTP 429 and 5xx, dropped connections) are retried up to
+five times, backing off 0.8 s, 1.6 s, 3.2 s and so on. A numeric `Retry-After`
+on a 429 or 503 is waited out in full up to two minutes; a longer one is not
+retried and the error is raised.
+
+A big extraction may be answered with `ASYNCHRONOUS_RESPONSE` (status 413:
+"Your request will be treated asynchronously. Please try again later.")
+instead of data. Eurostat sends no notice when it is ready, so the client asks
+again every `async_poll_interval` seconds (default 60) until the data comes, or
+raises {py:class}`~eurostat_client.ExtractionPendingError` once it has waited `async_timeout` seconds
+(default 900; `0` raises at once). Sending the same request later picks up the
+prepared data. Filtering the request keeps it small enough to be answered at
+once.
+
+The limit is {py:data}`eurostat_client.RATE_LIMIT`. The `requests` session
+from {py:func}`~eurostat_client.build_session` only sets the User-Agent; the
+retries are `wrapkit`'s, so each attempt waits on the throttle.
 
 ## Logging
 
@@ -162,10 +195,10 @@ The library logs to the `eurostat_client` logger and stays silent until you
 attach a handler. Each request (dataset and query) and its HTTP status with the
 elapsed time go out at `DEBUG`; one summary line per fetch (the number of
 observations) goes out at `INFO`. The API needs no key, so there is nothing to
-redact. Retries of transient errors happen inside `urllib3`, which logs them on
-its own loggers. `update_csv` logs what it did at `INFO` (created, already up to
-date, or how many rows it upserted). The async client logs the same lines; its
-retries go out at `DEBUG`, and `httpx` logs each request URL at `INFO` on its
+redact. Retries go out at `WARNING`, throttle waits at `DEBUG`, and each poll of
+an asynchronous extraction at `INFO`. `update_csv` logs what it did at `INFO` (created, already up to
+date, or how many rows it upserted). The async client logs the same lines, and
+`httpx` logs each request URL at `INFO` on its
 own logger (nothing secret is in it).
 
 ```python

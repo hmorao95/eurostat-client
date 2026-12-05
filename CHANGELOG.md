@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- `RATE_LIMIT`: both clients keep to one request per second. Eurostat publishes
+  no number, so this is the client's choice; its fair-use rules ask scripts to
+  send one request at a time. Every attempt waits its turn (retries, polls,
+  async requests), and `Eurostat` and `AsyncEurostat` share one budget per
+  process. A `requests_per_second` argument on both clients can only slow it
+  down; asking for more raises `wrapkit.http.RateLimitError`, and `None` or `0`
+  means the limit. See the new README section "Request limits".
+- An `ASYNCHRONOUS_RESPONSE` answer (status 413, "try again later") is asked
+  again every `async_poll_interval` seconds (default 60) through the throttle;
+  after `async_timeout` seconds of waiting (default 900) the new
+  `ExtractionPendingError` is raised. Before, the 413 was raised as an HTTP
+  error at once (or, with HTTP 200, the warning was returned as a payload).
+
+### Changed
+
+- Requests used to be sent with no spacing at all; they are now throttled as
+  above.
+- `AsyncEurostat`'s default `max_concurrency` is 1 (was 4), as Eurostat asks.
+  Pass a higher value to overlap requests; they are still spaced one second
+  apart.
+- Retries now use wrapkit's `get_with_retries` / `aget_with_retries` instead of
+  a urllib3 `Retry` adapter (sync) and an own loop (async). Each retry waits on
+  the throttle; the first retry waits 0.8 s instead of none; a numeric
+  `Retry-After` is honoured in full up to two minutes, and a longer one is not
+  retried (it used to be waited out however long). Retry warnings go to the
+  `eurostat_client` logger instead of urllib3's.
+- `build_session()` no longer mounts a retrying adapter; it only sets the
+  User-Agent.
+- `urllib3` is no longer a direct dependency.
+- wrapkit is now pinned at
+  [v0.3.0](https://github.com/hmorao95/wrapkit/releases/tag/v0.3.0) (was
+  v0.2.10), for its `RateLimit`, shared `Throttle` and full `Retry-After`
+  handling.
+
 ## [0.2.4] - 2026-12-01
 
 ### Changed

@@ -9,13 +9,31 @@ import Eurostat`` is enough.
 Exports:
     Eurostat: The client for fetching datasets and describing their dimensions.
     AsyncEurostat: The async (httpx) counterpart of Eurostat.
-    build_session: Builds a ``requests`` session with retries and a User-Agent.
+    build_session: Builds a ``requests`` session with the client's User-Agent.
+    ExtractionPendingError: Raised when a big extraction is still being prepared.
     BASE: The default dissemination API data endpoint.
+    RATE_LIMIT: The request rate both clients keep to.
     main: Entry point for the ``python-fire`` command-line interface.
 """
 
 from __future__ import annotations
 
-from eurostat_client.core import BASE, AsyncEurostat, Eurostat, build_session, main
+from eurostat_client.core import (
+    BASE,
+    RATE_LIMIT,
+    AsyncEurostat,
+    Eurostat,
+    ExtractionPendingError,
+    build_session,
+    main,
+)
 
-__all__ = ["BASE", "AsyncEurostat", "Eurostat", "build_session", "main"]
+__all__ = [
+    "BASE",
+    "RATE_LIMIT",
+    "AsyncEurostat",
+    "Eurostat",
+    "ExtractionPendingError",
+    "build_session",
+    "main",
+]
