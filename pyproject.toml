@@ -1,11 +1,11 @@
 [project]
 name = "eurostat-api"
-version = "0.2.4"
+version = "0.3.0"
 description = "Python client for the Eurostat dissemination API: any dataset's JSON-stat response unpacked into tidy rows with codes and labels."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = { text = "MIT" }
-authors = [{ name = "Hugo Morão", email = "hfmorao@gmail.com" }]
+authors = [{ name = "Hugo Morão", email = "132693995+hmorao95@users.noreply.github.com" }]
 keywords = ["eurostat", "json-stat", "statistics", "open-data", "api", "eu"]
 dependencies = [
     "requests>=2.28",
@@ -113,7 +113,7 @@ ignore-overloaded-functions = true
 # ruff
 # --------------------------------------------------------------------------- #
 [tool.ruff]
-target-version = "py310"
+target-version = "py312"
 src = ["src", "tests"]
 line-length = 88
 indent-width = 4

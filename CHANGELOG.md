@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- **Breaking:** Python 3.12 is now the minimum supported version (3.10
+  reached end of life in October 2026); 3.10 and 3.11 users keep the last
+  release that supports them.
+- Lock refreshed; soupsieve 4.x (security fixes).
 - README: the licence section is now "Data and terms". It says the MIT
   License covers the code only, not the data, and gives the provider's
   terms (read 5 December 2026), the credit wording and the restrictions
@@ -97,8 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `C:\Users\João\...`) left `eurostat_client` unimportable when `uv sync` built
   the environment on Python 3.10 or 3.11, which read the editable install's
   `.pth` file in the ANSI code page. The development environment now defaults
-  to Python 3.12 (`.python-version`), which reads it as UTF-8. CI still runs
-  the checks on 3.10. The README gives workarounds for 3.10 and 3.11.
+  to Python 3.12 (`.python-version`), which reads it as UTF-8.
 
 ## [0.2.2] - 2026-11-04
 
