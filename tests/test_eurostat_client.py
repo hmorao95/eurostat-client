@@ -1147,11 +1147,11 @@ def test_async_polls_asynchronous_answer(monkeypatch: pytest.MonkeyPatch) -> Non
     def handler(request: httpx.Request) -> httpx.Response:
         return answers.pop(0) if len(answers) > 1 else answers[0]
 
-    async def run(timeout: float) -> dict[str, Any]:
+    async def run(limit: float) -> dict[str, Any]:
         """Fetch one payload."""
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         async with AsyncEurostat(
-            client=client, async_poll_interval=20, async_timeout=timeout
+            client=client, async_poll_interval=20, async_timeout=limit
         ) as aes:
             return await aes.dataset_json("x")
 

@@ -1,7 +1,7 @@
 # eurostat-api
 
 [![CI](https://github.com/hmorao95/eurostat-api/actions/workflows/ci.yml/badge.svg)](https://github.com/hmorao95/eurostat-api/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://img.shields.io/badge/mypy-checked-2a6db2.svg)](https://mypy-lang.org/)
@@ -307,19 +307,13 @@ use a fake HTTP session and never call the API; the one test marked `live` is
 deselected by default (run it with `uv run pytest -m live`).
 
 In a clone, `uv sync` uses Python 3.12, set in `.python-version` (uv downloads
-it if needed). On Windows, avoid 3.10 and 3.11 in a clone whose path has
-non-ASCII characters, such as `C:\Users\João\...`. Those versions read the
-editable install's `.pth` file in the ANSI code page, so the path comes out
-garbled and `import eurostat_client` fails with `ModuleNotFoundError`. On 3.10,
-setting `PYTHONUTF8=1` fixes it. On 3.11 it does not, so move the clone to an
-ASCII-only path or set `PYTHONPATH=src`. A regular, non-editable install is not
-affected.
+it if needed).
 
 ## Citation
 
 If you use this package, please cite it (see [CITATION.cff](CITATION.cff)):
 
-> Morão, H. (2026). *eurostat-api* (version 0.2.4). https://github.com/hmorao95/eurostat-api
+> Morão, H. (2026). *eurostat-api* (version 0.3.0). https://github.com/hmorao95/eurostat-api
 
 ## Data and terms
 
