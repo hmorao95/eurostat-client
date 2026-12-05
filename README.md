@@ -321,10 +321,24 @@ If you use this package, please cite it (see [CITATION.cff](CITATION.cff)):
 
 > Morão, H. (2026). *eurostat-api* (version 0.2.4). https://github.com/hmorao95/eurostat-api
 
-## License
+## Data and terms
 
-- **Code:** MIT (see [LICENSE](LICENSE)).
-- **Data:** Eurostat data is generally free to reuse with attribution; see the
-  Eurostat copyright notice. This client only retrieves it.
+The MIT License covers this code only, not the data. The code is MIT (see [LICENSE](LICENSE)).
 
-Not affiliated with or endorsed by Eurostat.
+Data: Eurostat. Its
+[copyright notice](https://ec.europa.eu/eurostat/help/copyright-notice) (read
+5 December 2026) allows reuse of statistical data and metadata, commercial or
+not, provided the source is acknowledged. Editorial content is CC BY 4.0.
+
+- Cite a dataset as "Source: [DOI of the Eurostat dataset], [access date]"; a
+  customised extract as "Source: [Eurostat dataset datacode link], [access
+  date]".
+- Not for commercial reuse (non-commercial reuse is fine): data attributed to
+  sources other than Eurostat; data for countries outside the EU, EFTA and the
+  acceding and candidate countries (for example the United States, Japan,
+  China); trade data declared by Switzerland or Liechtenstein from 1995;
+  trade data declared by Austria at 8-digit CN detail. Remove these before any
+  commercial reuse.
+
+This client only retrieves the data. It is not affiliated with or endorsed by
+Eurostat.
