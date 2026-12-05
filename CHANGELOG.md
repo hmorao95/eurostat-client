@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- README: the licence section is now "Data and terms". It says the MIT
+  License covers the code only, not the data, and gives the provider's
+  terms (read 5 December 2026), the credit wording and the restrictions
+  that matter.
 - Requests used to be sent with no spacing at all; they are now throttled as
   above.
 - `AsyncEurostat`'s default `max_concurrency` is 1 (was 4), as Eurostat asks.
