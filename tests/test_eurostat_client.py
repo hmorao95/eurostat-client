@@ -615,7 +615,7 @@ def test_as_polars_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without polars the error names the extra to install."""
     monkeypatch.setitem(sys.modules, "polars", None)
     es, _ = _client()
-    with pytest.raises(ImportError, match=r'pip install "eurostat-api\[polars\]"'):
+    with pytest.raises(ImportError, match=r'pip install "eurostat-client\[polars\]"'):
         es.to_dataframe("x", as_polars=True)
 
 

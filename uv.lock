@@ -477,7 +477,7 @@ wheels = [
 ]
 
 [[package]]
-name = "eurostat-api"
+name = "eurostat-client"
 version = "0.3.0"
 source = { editable = "." }
 default-groups = ["dev", "typing"]

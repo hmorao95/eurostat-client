@@ -1,5 +1,5 @@
 [project]
-name = "eurostat-api"
+name = "eurostat-client"
 version = "0.3.0"
 description = "Python client for the Eurostat dissemination API: any dataset's JSON-stat response unpacked into tidy rows with codes and labels."
 readme = "README.md"
@@ -37,11 +37,11 @@ polars = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/hmorao95/eurostat-api"
-Repository = "https://github.com/hmorao95/eurostat-api"
+Homepage = "https://github.com/hmorao95/eurostat-client"
+Repository = "https://github.com/hmorao95/eurostat-client"
 "Data source" = "https://ec.europa.eu/eurostat/web/user-guides/data-browser/api-data-access/api-introduction"
-Changelog = "https://github.com/hmorao95/eurostat-api/blob/main/CHANGELOG.md"
-Issues = "https://github.com/hmorao95/eurostat-api/issues"
+Changelog = "https://github.com/hmorao95/eurostat-client/blob/main/CHANGELOG.md"
+Issues = "https://github.com/hmorao95/eurostat-client/issues"
 
 [project.scripts]
 eurostat-client = "eurostat_client.core:main"

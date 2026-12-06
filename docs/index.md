@@ -1,4 +1,4 @@
-# eurostat-api
+# eurostat-client
 
 A generic Python client for the **Eurostat dissemination API** (EU open
 statistics). It works for any dataset code, fetches the JSON-stat response, and

@@ -1,15 +1,15 @@
-"""Sphinx configuration for the eurostat-api documentation site."""
+"""Sphinx configuration for the eurostat-client documentation site."""
 
 from __future__ import annotations
 
 from importlib import metadata
 
-project = "eurostat-api"
+project = "eurostat-client"
 author = "Hugo Morão"
 copyright = "2026, Hugo Morão"  # noqa: A001 - Sphinx requires this global name
 
 try:
-    release = metadata.version("eurostat-api")
+    release = metadata.version("eurostat-client")
 except metadata.PackageNotFoundError:  # pragma: no cover - not installed
     release = "0.0.0"
 version = release
@@ -38,8 +38,8 @@ intersphinx_mapping = {
 }
 
 html_theme = "pydata_sphinx_theme"
-html_title = "eurostat-api"
+html_title = "eurostat-client"
 html_theme_options = {
-    "github_url": "https://github.com/hmorao95/eurostat-api",
+    "github_url": "https://github.com/hmorao95/eurostat-client",
     "navigation_with_keys": True,
 }
