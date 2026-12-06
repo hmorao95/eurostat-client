@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
 ### Added
 
 - `RATE_LIMIT`: both clients keep to one request per second. Eurostat publishes
@@ -24,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- Published to PyPI as `eurostat-api`; wrapkit now comes from PyPI
+  (`wrapkit>=0.4,<0.5`).
 - **Breaking:** Python 3.12 is now the minimum supported version (3.10
   reached end of life in October 2026); 3.10 and 3.11 users keep the last
   release that supports them.
@@ -46,10 +50,6 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 - `build_session()` no longer mounts a retrying adapter; it only sets the
   User-Agent.
 - `urllib3` is no longer a direct dependency.
-- wrapkit is now pinned at
-  [v0.3.1](https://github.com/hmorao95/wrapkit/releases/tag/v0.3.1) (was
-  v0.2.10), for its `RateLimit`, shared `Throttle` and full `Retry-After`
-  handling.
 
 ## [0.2.4] - 2026-12-01
 
@@ -235,7 +235,8 @@ installable, typed package with a command-line interface, tests and CI.
 
 - `requirements.txt` (replaced by `pyproject.toml` and `uv.lock`).
 
-[Unreleased]: https://github.com/hmorao95/eurostat-api/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/hmorao95/eurostat-api/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/hmorao95/eurostat-api/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/hmorao95/eurostat-api/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/hmorao95/eurostat-api/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/hmorao95/eurostat-api/compare/v0.2.1...v0.2.2

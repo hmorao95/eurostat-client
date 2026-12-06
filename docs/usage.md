@@ -80,7 +80,7 @@ then `unit`, then `date`.
 Install the `polars` extra and pass `as_polars=True` (with or without `tidy`):
 
 ```bash
-uv add "eurostat-api[polars] @ git+https://github.com/hmorao95/eurostat-api"
+uv add "eurostat-api[polars]"      # or: pip install "eurostat-api[polars]"
 ```
 
 ```python

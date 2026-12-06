@@ -139,8 +139,9 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
      citation line, and **`uv.lock`** (`uv lock`);
   3. commit, push, wait for CI;
   4. `git tag -a vX.Y.Z` and `gh release create vX.Y.Z`.
-- Releases are GitHub releases only: the package is not on PyPI, so a GitHub
-  release does **not** publish anywhere. `.github/workflows/publish.yml` runs
-  only by hand (`gh workflow run publish.yml --ref vX.Y.Z`), once a PyPI
-  Trusted Publisher and the `pypi` environment exist; run from a tag, it first
-  checks that the tag, `pyproject` and `CITATION` versions agree.
+- Publishing: a published GitHub release runs
+  `.github/workflows/publish.yml` (`uv build` + `uv publish` via PyPI Trusted
+  Publishing, no token), after checking that the tag, `pyproject.toml` and
+  `CITATION.cff` versions agree. It can also be run by hand. The PyPI
+  distribution is `eurostat-api`; wrapkit comes from PyPI. A Trusted Publisher and the
+  `pypi` environment must exist before the first release.

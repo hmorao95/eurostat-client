@@ -2,7 +2,14 @@
 
 Requires Python 3.12 or newer.
 
-The package is not on PyPI, so install it from GitHub. To work on it:
+Install from PyPI:
+
+```bash
+uv add eurostat-api      # in a uv project
+pip install eurostat-api  # or with pip
+```
+
+To work on a clone of the source:
 
 ```bash
 git clone https://github.com/hmorao95/eurostat-api.git
@@ -10,11 +17,10 @@ cd eurostat-api
 uv sync
 ```
 
-To use it from another [uv](https://docs.astral.sh/uv/) project, with the
-optional pandas support:
+With the optional pandas support:
 
 ```bash
-uv add "eurostat-api[pandas] @ git+https://github.com/hmorao95/eurostat-api"
+uv add "eurostat-api[pandas]"      # or: pip install "eurostat-api[pandas]"
 ```
 
 ## Extras
@@ -28,7 +34,7 @@ The plain-dict methods ({py:meth}`~eurostat_client.Eurostat.data`,
 {py:meth}`~eurostat_client.Eurostat.dimensions`,
 {py:meth}`~eurostat_client.Eurostat.dataset_json`) need no extra. pandas and
 pyarrow are installed in any case, as dependencies of
-[wrapkit](https://github.com/hmorao95/wrapkit), the shared helper package.
+[wrapkit](https://pypi.org/project/wrapkit/), the shared helper package.
 
 ## No API key
 
