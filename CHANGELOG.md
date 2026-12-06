@@ -26,7 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
-- Published to PyPI as `eurostat-api`; wrapkit now comes from PyPI
+- Renamed to `eurostat-client` (was `eurostat-api`): the PyPI distribution, the repository. The import package stays `eurostat_client`.
+- Published to PyPI as `eurostat-client`; wrapkit now comes from PyPI
   (`wrapkit>=0.4,<0.5`).
 - **Breaking:** Python 3.12 is now the minimum supported version (3.10
   reached end of life in October 2026); 3.10 and 3.11 users keep the last
@@ -235,11 +236,11 @@ installable, typed package with a command-line interface, tests and CI.
 
 - `requirements.txt` (replaced by `pyproject.toml` and `uv.lock`).
 
-[Unreleased]: https://github.com/hmorao95/eurostat-api/compare/v0.3.0...HEAD
-[0.3.0]: https://github.com/hmorao95/eurostat-api/compare/v0.2.4...v0.3.0
-[0.2.4]: https://github.com/hmorao95/eurostat-api/compare/v0.2.3...v0.2.4
-[0.2.3]: https://github.com/hmorao95/eurostat-api/compare/v0.2.2...v0.2.3
-[0.2.2]: https://github.com/hmorao95/eurostat-api/compare/v0.2.1...v0.2.2
-[0.2.1]: https://github.com/hmorao95/eurostat-api/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/hmorao95/eurostat-api/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/hmorao95/eurostat-api/releases/tag/v0.1.0
+[Unreleased]: https://github.com/hmorao95/eurostat-client/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/hmorao95/eurostat-client/compare/v0.2.4...v0.3.0
+[0.2.4]: https://github.com/hmorao95/eurostat-client/compare/v0.2.3...v0.2.4
+[0.2.3]: https://github.com/hmorao95/eurostat-client/compare/v0.2.2...v0.2.3
+[0.2.2]: https://github.com/hmorao95/eurostat-client/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/hmorao95/eurostat-client/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/hmorao95/eurostat-client/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/hmorao95/eurostat-client/releases/tag/v0.1.0

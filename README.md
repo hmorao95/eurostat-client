@@ -1,4 +1,4 @@
-# eurostat-api
+# eurostat-client
 
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
@@ -45,14 +45,14 @@ The API is public: no key or account is needed.
 ## Installation
 
 ```bash
-uv add eurostat-api      # in a uv project
-pip install eurostat-api  # or with pip
+uv add eurostat-client      # in a uv project
+pip install eurostat-client  # or with pip
 ```
 
 With the optional pandas support:
 
 ```bash
-uv add "eurostat-api[pandas]"      # or: pip install "eurostat-api[pandas]"
+uv add "eurostat-client[pandas]"      # or: pip install "eurostat-client[pandas]"
 ```
 
 pandas and pyarrow are installed in any case, as dependencies of
@@ -131,7 +131,7 @@ then `unit`, then `date`.
 Install the `polars` extra and pass `as_polars=True` (with or without `tidy`):
 
 ```bash
-uv add "eurostat-api[polars]"      # or: pip install "eurostat-api[polars]"
+uv add "eurostat-client[polars]"      # or: pip install "eurostat-client[polars]"
 ```
 
 ```python
@@ -311,7 +311,7 @@ it if needed).
 
 If you use this package, please cite it (see `CITATION.cff`):
 
-> Morão, H. (2026). *eurostat-api* (version 0.3.0). https://pypi.org/project/eurostat-api/
+> Morão, H. (2026). *eurostat-client* (version 0.3.0). https://pypi.org/project/eurostat-client/
 
 ## Data and terms
 

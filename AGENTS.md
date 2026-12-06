@@ -5,7 +5,7 @@ may find it useful too.
 
 ## What this is
 
-`eurostat-api` is a small, typed, generic Python client for the Eurostat
+`eurostat-client` is a small, typed, generic Python client for the Eurostat
 dissemination API (EU open statistics). For any dataset code it fetches the
 JSON-stat response and unpacks the flattened value array into tidy
 per-observation rows, decoding every dimension to code and label and attaching
@@ -143,5 +143,5 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
   `.github/workflows/publish.yml` (`uv build` + `uv publish` via PyPI Trusted
   Publishing, no token), after checking that the tag, `pyproject.toml` and
   `CITATION.cff` versions agree. It can also be run by hand. The PyPI
-  distribution is `eurostat-api`; wrapkit comes from PyPI. A Trusted Publisher and the
+  distribution is `eurostat-client`; wrapkit comes from PyPI. A Trusted Publisher and the
   `pypi` environment must exist before the first release.

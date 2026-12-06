@@ -969,7 +969,7 @@ def _as_polars(frame: pd.DataFrame) -> pl.DataFrame:
     """
     from wrapkit.frames import as_polars  # Imports pandas, so only on use.
 
-    return as_polars(frame, "eurostat-api")
+    return as_polars(frame, "eurostat-client")
 
 
 # --------------------------------------------------------------------------- #

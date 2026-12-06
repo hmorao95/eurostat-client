@@ -5,22 +5,22 @@ Requires Python 3.12 or newer.
 Install from PyPI:
 
 ```bash
-uv add eurostat-api      # in a uv project
-pip install eurostat-api  # or with pip
+uv add eurostat-client      # in a uv project
+pip install eurostat-client  # or with pip
 ```
 
 To work on a clone of the source:
 
 ```bash
-git clone https://github.com/hmorao95/eurostat-api.git
-cd eurostat-api
+git clone https://github.com/hmorao95/eurostat-client.git
+cd eurostat-client
 uv sync
 ```
 
 With the optional pandas support:
 
 ```bash
-uv add "eurostat-api[pandas]"      # or: pip install "eurostat-api[pandas]"
+uv add "eurostat-client[pandas]"      # or: pip install "eurostat-client[pandas]"
 ```
 
 ## Extras
@@ -42,7 +42,7 @@ The Eurostat dissemination API is public: no key or account is needed.
 
 ## Import name
 
-The distribution is `eurostat-api`, but the import name is `eurostat_client`
+The distribution is `eurostat-client`, but the import name is `eurostat_client`
 (the command-line tool is `eurostat-client`). The client used to be a single
 module imported as `eurostat`, which clashes with the unrelated
 [`eurostat`](https://pypi.org/project/eurostat/) package on PyPI; replace
