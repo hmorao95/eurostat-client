@@ -127,6 +127,14 @@ wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
 - A dependency used only indirectly (not imported) must be added to
   `[tool.deptry.per_rule_ignores] DEP002`.
 
+## Citation and data terms
+
+Keep `CITATION.cff` and the README citation in step with each release (the
+author e-mail is the GitHub no-reply address), and keep the README "Data and
+terms" section true: the MIT License covers the code only, Eurostat's copyright
+notice, credit line and non-commercial exceptions are stated, and nothing that
+Eurostat's terms forbid redistributing is committed or shipped in the package.
+
 ## Git and releases
 
 - Work on a branch (`feature/…`, `fix/…`, `chore/…`), open a PR, and squash-merge
