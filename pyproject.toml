@@ -4,13 +4,20 @@ version = "0.3.0"
 description = "Python client for the Eurostat dissemination API: any dataset's JSON-stat response unpacked into tidy rows with codes and labels."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Hugo Morão", email = "132693995+hmorao95@users.noreply.github.com" }]
 keywords = ["eurostat", "json-stat", "statistics", "open-data", "api", "eu"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
 dependencies = [
     "requests>=2.28",
-    # Shared plumbing (CLI logging and runner, polars/Parquet helpers), by tag.
-    "wrapkit @ git+https://github.com/hmorao95/wrapkit@v0.3.1",
+    # Shared plumbing (CLI logging and runner, polars/Parquet helpers).
+    "wrapkit>=0.4,<0.5",
     # Backs the AsyncEurostat client.
     "httpx>=0.27",
 ]
@@ -33,6 +40,8 @@ polars = [
 Homepage = "https://github.com/hmorao95/eurostat-api"
 Repository = "https://github.com/hmorao95/eurostat-api"
 "Data source" = "https://ec.europa.eu/eurostat/web/user-guides/data-browser/api-data-access/api-introduction"
+Changelog = "https://github.com/hmorao95/eurostat-api/blob/main/CHANGELOG.md"
+Issues = "https://github.com/hmorao95/eurostat-api/issues"
 
 [project.scripts]
 eurostat-client = "eurostat_client.core:main"
@@ -73,12 +82,12 @@ default-groups = ["dev", "typing"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[tool.hatch.metadata]
-# wrapkit is installed from GitHub by tag (it is not on PyPI).
-allow-direct-references = true
-
 [tool.hatch.build.targets.wheel]
 packages = ["src/eurostat_client"]
+
+# Tests, fixtures, docs and CI files do not ship.
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "README.md", "LICENSE", "CHANGELOG.md", "CITATION.cff", "pyproject.toml"]
 
 # --------------------------------------------------------------------------- #
 # deptry

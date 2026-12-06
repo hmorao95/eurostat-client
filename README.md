@@ -6,8 +6,8 @@
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://img.shields.io/badge/mypy-checked-2a6db2.svg)](https://mypy-lang.org/)
 [![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit)
-[![Keep a Changelog](https://img.shields.io/badge/changelog-Keep%20a%20Changelog-orange.svg)](CHANGELOG.md)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Keep a Changelog](https://img.shields.io/badge/changelog-Keep%20a%20Changelog-orange.svg)](https://keepachangelog.com)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
 A generic Python client for the **Eurostat dissemination API** (EU open
 statistics). It works for any dataset code, fetches the JSON-stat response, and
@@ -41,24 +41,23 @@ The API is public: no key or account is needed.
 > [`eurostat`](https://pypi.org/project/eurostat/) package on PyPI. It is now the
 > package `eurostat_client`: replace `from eurostat import Eurostat` with
 > `from eurostat_client import Eurostat`. The classes and methods are unchanged.
-> See the [CHANGELOG](CHANGELOG.md).
+> See the CHANGELOG.
 
 ## Installation
 
 ```bash
-git clone https://github.com/hmorao95/eurostat-api.git
-cd eurostat-api
-uv sync
+uv add eurostat-api      # in a uv project
+pip install eurostat-api  # or with pip
 ```
 
-To use it from another uv project, with the optional pandas support:
+With the optional pandas support:
 
 ```bash
-uv add "eurostat-api[pandas] @ git+https://github.com/hmorao95/eurostat-api"
+uv add "eurostat-api[pandas]"      # or: pip install "eurostat-api[pandas]"
 ```
 
 pandas and pyarrow are installed in any case, as dependencies of
-[wrapkit](https://github.com/hmorao95/wrapkit), the shared helper package.
+[wrapkit](https://pypi.org/project/wrapkit/), the shared helper package.
 
 ## Usage
 
@@ -133,7 +132,7 @@ then `unit`, then `date`.
 Install the `polars` extra and pass `as_polars=True` (with or without `tidy`):
 
 ```bash
-uv add "eurostat-api[polars] @ git+https://github.com/hmorao95/eurostat-api"
+uv add "eurostat-api[polars]"      # or: pip install "eurostat-api[polars]"
 ```
 
 ```python
@@ -301,7 +300,7 @@ of the run; it is not deployed anywhere.
 
 ## Development
 
-See [AGENTS.md](AGENTS.md) for the quality gate (ruff, codespell, deptry,
+See `AGENTS.md` for the quality gate (ruff, codespell, deptry,
 interrogate, strict mypy, ty and pytest), which CI runs on every push. The tests
 use a fake HTTP session and never call the API; the one test marked `live` is
 deselected by default (run it with `uv run pytest -m live`).
@@ -311,13 +310,13 @@ it if needed).
 
 ## Citation
 
-If you use this package, please cite it (see [CITATION.cff](CITATION.cff)):
+If you use this package, please cite it (see `CITATION.cff`):
 
 > Morão, H. (2026). *eurostat-api* (version 0.3.0). https://github.com/hmorao95/eurostat-api
 
 ## Data and terms
 
-The MIT License covers this code only, not the data. The code is MIT (see [LICENSE](LICENSE)).
+The MIT License covers this code only, not the data. The code is MIT (see `LICENSE`).
 
 Data: Eurostat. Its
 [copyright notice](https://ec.europa.eu/eurostat/help/copyright-notice) (read
