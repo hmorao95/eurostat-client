@@ -16,6 +16,7 @@ import re
 import runpy
 import sys
 import time
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,10 +32,12 @@ from wrapkit import http
 import eurostat_client
 from eurostat_client import (
     BASE,
+    COMEXT_BASE,
     RATE_LIMIT,
     AsyncEurostat,
     Eurostat,
     ExtractionPendingError,
+    MissingCodesWarning,
     build_session,
     core,
 )
@@ -444,10 +447,12 @@ def test_public_api() -> None:
     """The package re-exports the public names."""
     assert eurostat_client.__all__ == [
         "BASE",
+        "COMEXT_BASE",
         "RATE_LIMIT",
         "AsyncEurostat",
         "Eurostat",
         "ExtractionPendingError",
+        "MissingCodesWarning",
         "build_session",
         "main",
     ]
@@ -480,6 +485,48 @@ def test_live_small_request() -> None:
     )
     assert rows
     assert rows[0]["geo"] == "DE"
+
+
+# The README's Comext example: EU monthly imports of CN8 27101999 (lubricating
+# and other heavy oils) from the UAE and Qatar.
+COMEXT_FILTERS: dict[str, Any] = {
+    "reporter": "EU",
+    "partner": ["AE", "QA"],
+    "product": "27101999",
+    "flow": "1",
+    "freq": "M",
+    "indicators": ["QUANTITY_IN_100KG", "VALUE_IN_EUROS"],
+}
+
+
+@pytest.mark.live
+def test_live_comext_cn8() -> None:
+    """Comext serves EU monthly CN8 imports; a code without data is warned about."""
+    es = Eurostat.comext()
+    df = es.to_dataframe(
+        "DS-045409", COMEXT_FILTERS, sinceTimePeriod="2022-01", tidy=True
+    )
+    assert df.columns.tolist() == [
+        "date",
+        "freq",
+        "reporter",
+        "partner",
+        "product",
+        "flow",
+        "indicators",
+        "value",
+        "unit",
+    ]
+    assert set(df["partner"]) == {"AE", "QA"}
+    assert set(df["indicators"]) == {"QUANTITY_IN_100KG", "VALUE_IN_EUROS"}
+    assert df["date"].min() == pd.Timestamp("2022-01-01")
+    # Comext echoes EXT_EU27_2020 as a partner category but sends no values.
+    partners = {**COMEXT_FILTERS, "partner": ["AE", "EXT_EU27_2020"]}
+    with pytest.warns(MissingCodesWarning, match="EXT_EU27_2020"):
+        rows = es.data(
+            "DS-045409", partners, sinceTimePeriod="2025-01", untilTimePeriod="2025-06"
+        )
+    assert all(r["partner"] == "AE" for r in rows)
 
 
 # --------------------------------------------------------------------------- #
@@ -1232,3 +1279,362 @@ def test_tidy_unknown_time_codes_raise() -> None:
         es.to_dataframe("x", tidy=True)
     # The default shape keeps the codes and still works.
     assert es.to_dataframe("x")["time"].tolist() == ["2020-X1", "2020-X2"]
+
+
+# --------------------------------------------------------------------------- #
+# Comext
+# --------------------------------------------------------------------------- #
+# A Comext-shaped payload (DS-045409): freq x reporter x partner x product x
+# flow x indicators x time, with sizes [1, 1, 3, 1, 1, 2, 2], so
+#   flat = partner * 4 + indicator * 2 + month.
+# Like the real endpoint, Comext lists EXT_EU27_2020 as a partner category (with
+# its label) but sends no value for it. AE has all four cells, QA January only.
+COMEXT_PAYLOAD: dict[str, Any] = {
+    "id": ["freq", "reporter", "partner", "product", "flow", "indicators", "time"],
+    "size": [1, 1, 3, 1, 1, 2, 2],
+    "role": {"time": ["time"]},
+    "dimension": {
+        "freq": {"category": {"index": {"M": 0}, "label": {"M": "Monthly"}}},
+        "reporter": {
+            "category": {"index": {"EU": 0}, "label": {"EU": "European Union"}}
+        },
+        "partner": {
+            "category": {
+                "index": {"AE": 0, "EXT_EU27_2020": 1, "QA": 2},
+                "label": {
+                    "AE": "United Arab Emirates",
+                    "EXT_EU27_2020": "Extra-EU27 (from 2020)",
+                    "QA": "Qatar",
+                },
+            }
+        },
+        "product": {
+            "category": {
+                "index": {"27101999": 0},
+                "label": {"27101999": "Lubricating oils and other heavy oils"},
+            }
+        },
+        "flow": {"category": {"index": {"1": 0}, "label": {"1": "IMPORT"}}},
+        "indicators": {
+            "category": {"index": {"VALUE_IN_EUROS": 0, "QUANTITY_IN_100KG": 1}}
+        },
+        "time": {"category": {"index": {"2025-01": 0, "2025-02": 1}}},
+    },
+    "value": {"0": 1200, "1": 900, "2": 300, "3": 250, "8": 50, "10": 12},
+}
+
+COMEXT_TIDY_COLUMNS = [
+    "date",
+    "freq",
+    "reporter",
+    "partner",
+    "product",
+    "flow",
+    "indicators",
+    "value",
+    "unit",
+]
+
+
+def _comext_client(
+    payload: dict[str, Any] | None = None,
+) -> tuple[Eurostat, _FakeSession]:
+    """Return a Comext client wired to a fake session, and the session."""
+    session = _FakeSession(COMEXT_PAYLOAD if payload is None else payload)
+    return Eurostat.comext(session=session, timeout=5), session
+
+
+def test_comext_constructor() -> None:
+    """``comext()`` targets the Comext endpoint and keeps the other arguments."""
+    assert COMEXT_BASE == (
+        "https://ec.europa.eu/eurostat/api/comext/dissemination/statistics/1.0/data"
+    )
+    es, session = _comext_client()
+    assert type(es) is Eurostat
+    assert es.base == COMEXT_BASE
+    assert es.timeout == 5
+    assert es.lang == "en"
+    es.dataset_json("DS-045409", COMEXT_FILTERS, sinceTimePeriod="2025-01")
+    url, params, _ = session.calls[0]
+    assert url == f"{COMEXT_BASE}/DS-045409"
+    assert params == {
+        "format": "JSON",
+        "lang": "en",
+        **COMEXT_FILTERS,
+        "sinceTimePeriod": "2025-01",
+    }
+    # Same host: Comext requests draw on the one shared budget.
+    assert es.throttle._state is Eurostat().throttle._state
+
+    class _Mine(Eurostat):
+        """A subclass, to check ``comext`` builds the class it is called on."""
+
+    assert type(_Mine.comext(lang="de")) is _Mine
+    aes = AsyncEurostat.comext(max_concurrency=2)
+    assert type(aes) is AsyncEurostat
+    assert (aes.base, aes.max_concurrency) == (COMEXT_BASE, 2)
+    assert aes.throttle._state is es.throttle._state
+
+
+def test_comext_dataframes() -> None:
+    """Comext rows come out in both shapes; ``indicators`` is a dimension column."""
+    es, _ = _comext_client()
+    df = es.to_dataframe("DS-045409", COMEXT_FILTERS)
+    assert len(df) == 6
+    assert set(df["partner"]) == {"AE", "QA"}
+    assert set(df["partner_label"]) == {"United Arab Emirates", "Qatar"}
+    tidy = es.to_dataframe("DS-045409", COMEXT_FILTERS, tidy=True)
+    assert tidy.columns.tolist() == COMEXT_TIDY_COLUMNS
+    assert tidy["unit"].isna().all()  # Comext has no unit dimension
+    qa = tidy[tidy["partner"] == "QA"]
+    assert qa["date"].tolist() == [pd.Timestamp("2025-01-01")] * 2
+    assert sorted(qa["value"].tolist()) == [12.0, 50.0]
+
+
+def test_comext_async() -> None:
+    """The async Comext client requests the Comext endpoint too."""
+    calls: list[httpx.Request] = []
+
+    async def run() -> pd.DataFrame:
+        """Fetch the Comext payload as a tidy frame."""
+        client = _mock_client(COMEXT_PAYLOAD, calls)
+        async with AsyncEurostat.comext(client=client) as aes:
+            return await aes.to_dataframe("DS-045409", COMEXT_FILTERS, tidy=True)
+
+    frame = asyncio.run(run())
+    assert str(calls[0].url).startswith(f"{COMEXT_BASE}/DS-045409?")
+    assert calls[0].url.params.get_list("partner") == ["AE", "QA"]
+    es, _ = _comext_client()
+    expected = es.to_dataframe("DS-045409", COMEXT_FILTERS, tidy=True)
+    pd.testing.assert_frame_equal(frame, expected)
+
+
+@pytest.mark.parametrize(
+    ("argv", "base"),
+    [
+        (["--comext", "dimensions", "DS-045409"], COMEXT_BASE),
+        (["dimensions", "DS-045409", "--comext"], COMEXT_BASE),
+        (["dimensions", "DS-045409"], BASE),
+    ],
+)
+def test_cli_comext_flag(
+    argv: list[str],
+    base: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A bare ``--comext`` before or after the command switches the endpoint."""
+    session = _FakeSession(COMEXT_PAYLOAD)
+    monkeypatch.setattr(core, "build_session", lambda: session)
+    monkeypatch.setattr(sys, "argv", ["eurostat-client", *argv])
+    core.main()
+    assert "partner (partner): 3 categories" in capsys.readouterr().out
+    url, params, _ = session.calls[0]
+    assert url == f"{base}/DS-045409"
+    # The flag is consumed by the CLI, not sent to the API as a query key.
+    assert params == {"format": "JSON", "lang": "en"}
+
+
+# --------------------------------------------------------------------------- #
+# Empty results keep their columns
+# --------------------------------------------------------------------------- #
+def test_empty_result_keeps_columns() -> None:
+    """A request without observations still gives the frame's columns."""
+    es, _ = _client(EMPTY_PAYLOAD)
+    assert es.data("x") == []
+    df = es.to_dataframe("x")
+    assert df.empty
+    assert df.columns.tolist() == ["geo", "geo_label", "time", "time_label", "value"]
+    assert df["value"].dtype == "float64"
+    assert df["value"].sum() == 0
+    bare = es.to_dataframe("x", include_labels=False)
+    assert bare.columns.tolist() == ["geo", "time", "value"]
+    tidy = es.to_dataframe("x", tidy=True)
+    assert tidy.empty
+    assert tidy.columns.tolist() == ["date", "geo", "value", "unit"]
+    assert tidy["date"].dtype == "datetime64[ns]"
+    polars_frame = es.to_dataframe("x", as_polars=True)
+    assert polars_frame.columns == df.columns.tolist()
+    assert polars_frame.height == 0
+
+
+def test_empty_result_dtypes_match_a_full_one() -> None:
+    """The empty frame's code and label columns have the dtypes rows would give."""
+    es, session = _client()
+    full = es.to_dataframe("x")
+    session.payload = {**PAYLOAD, "value": {}, "status": {}}
+    empty = es.to_dataframe("x")
+    assert empty.columns.tolist() == full.columns.drop("flag").tolist()
+    for col in ("geo", "geo_label", "time", "time_label"):
+        assert empty[col].dtype == full[col].dtype
+    # Stacking an empty pull onto a full one keeps the full one's dtypes.
+    stacked = pd.concat([empty, full], ignore_index=True)
+    assert stacked["geo"].dtype == full["geo"].dtype
+
+
+def test_empty_comext_result_keeps_columns() -> None:
+    """A Comext request that matches nothing keeps every dimension column."""
+    es, _ = _comext_client({**COMEXT_PAYLOAD, "value": {}})
+    df = es.to_dataframe("DS-045409", include_labels=False)
+    assert df.columns.tolist() == [*COMEXT_PAYLOAD["id"], "value"]
+    assert es.to_dataframe("DS-045409", tidy=True).columns.tolist() == (
+        COMEXT_TIDY_COLUMNS
+    )
+
+
+def test_empty_result_async_matches_sync() -> None:
+    """The async client returns the same empty frame."""
+    es, _ = _client(EMPTY_PAYLOAD)
+
+    async def run() -> pd.DataFrame:
+        """Fetch the empty payload."""
+        async with AsyncEurostat(client=_mock_client(EMPTY_PAYLOAD)) as aes:
+            return await aes.to_dataframe("x")
+
+    pd.testing.assert_frame_equal(asyncio.run(run()), es.to_dataframe("x"))
+
+
+# --------------------------------------------------------------------------- #
+# Requested codes without observations
+# --------------------------------------------------------------------------- #
+def test_missing_code_listed_without_values_warns() -> None:
+    """A code Comext lists but has no value for is named; other rows are kept."""
+    es, _ = _comext_client()
+    filters = {**COMEXT_FILTERS, "partner": ["AE", "QA", "EXT_EU27_2020"]}
+    with pytest.warns(MissingCodesWarning) as record:
+        df = es.to_dataframe("DS-045409", filters)
+    assert len(record) == 1
+    message = str(record[0].message)
+    assert message.startswith(
+        "DS-045409: no observations for partner EXT_EU27_2020. Each is either not "
+        "a code of this dataset or has no data for this request"
+    )
+    # The warning points at the caller's line, not inside the package.
+    assert record[0].filename == __file__
+    assert len(df) == 6
+    assert set(df["partner"]) == {"AE", "QA"}
+
+
+def test_missing_code_dropped_from_categories_warns() -> None:
+    """A code the dissemination API drops from the categories is named too."""
+    es, _ = _client()
+    with pytest.warns(MissingCodesWarning, match=r"for geo ZZ, XX; time 2030\."):
+        rows = es.data(
+            "x", {"geo": ["DE", "ZZ", "FR", "XX"], "time": ["2020", "2021", "2030"]}
+        )
+    assert len(rows) == 2
+
+
+def test_missing_codes_empty_result() -> None:
+    """When nothing matches, the warning says so and lists every code sent."""
+    payload = {
+        **COMEXT_PAYLOAD,
+        "dimension": {
+            **COMEXT_PAYLOAD["dimension"],
+            "product": {"category": {"index": {"27100059": 0}}},
+        },
+        "value": {},
+    }
+    es, _ = _comext_client(payload)
+    filters = {"partner": ["AE", "QA"], "product": "27100059"}
+    with pytest.warns(MissingCodesWarning) as record:
+        df = es.to_dataframe("DS-045409", filters)
+    assert str(record[0].message) == (
+        "DS-045409: the request matched no observations (partner AE, QA; product "
+        "27100059). A code may not belong to this dataset, or this combination "
+        "has no data for the requested period."
+    )
+    assert df.empty
+    assert df["value"].tolist() == []
+
+
+def test_missing_codes_ignores_case_numbers_and_other_params() -> None:
+    """Codes and dimension names match case-insensitively; numbers are codes."""
+    es, _ = _client()
+    es.data("x", {"GEO": ["de", "fr"]}, sinceTimePeriod="2030", lang="de")
+    comext, _ = _comext_client()
+    comext.data("DS-045409", {"flow": 1, "partner": ("ae", "qa")})
+
+
+def test_missing_codes_list_values_with_nulls() -> None:
+    """A list-valued payload counts only non-null cells as observations."""
+    es, session = _client({**PAYLOAD, "value": [1, None, None, 4], "status": None})
+    es.data("x", {"geo": ["DE", "FR"]})
+    session.payload = {**PAYLOAD, "value": [1, 2, None, None], "status": None}
+    with pytest.warns(MissingCodesWarning, match="for geo FR"):
+        es.data("x", {"geo": ["DE", "FR"]})
+
+
+def test_missing_codes_message_is_capped() -> None:
+    """A long list of codes is cut after ten, with a count of the rest."""
+    codes = [f"Z{i:02d}" for i in range(13)]
+    message = core._missing_message("x", {"geo": codes}, empty=False)
+    assert "geo Z00, Z01, Z02, Z03, Z04, Z05, Z06, Z07, Z08, Z09 and 3 more." in message
+
+
+def test_missing_codes_can_be_an_error() -> None:
+    """The usual warnings filter turns the warning into an exception."""
+    es, _ = _client()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", MissingCodesWarning)
+        with pytest.raises(MissingCodesWarning, match="geo ZZ"):
+            es.data("x", {"geo": "ZZ"})
+        warnings.simplefilter("ignore", MissingCodesWarning)
+        assert es.data("x", {"geo": "ZZ"}) == es.data("x")
+
+
+def test_missing_codes_async_warns() -> None:
+    """The async client checks the codes the same way."""
+
+    async def run() -> list[dict[str, Any]]:
+        """Fetch rows with one code that has no data."""
+        async with AsyncEurostat(client=_mock_client()) as aes:
+            return await aes.data("x", {"geo": ["DE", "ZZ"]})
+
+    with pytest.warns(MissingCodesWarning, match="x: no observations for geo ZZ"):
+        rows = asyncio.run(run())
+    assert len(rows) == 2
+
+
+@pytest.mark.filterwarnings("default::eurostat_client.MissingCodesWarning")
+def test_cli_logs_missing_codes(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """On the command line the warning is a log line on stderr and in the file."""
+    log_file = tmp_path / "run.log"
+    session = _FakeSession(COMEXT_PAYLOAD)
+    monkeypatch.setattr(core, "build_session", lambda: session)
+    argv = ["--comext", "--log-file", str(log_file), "data", "DS-045409"]
+    argv += ["--partner", "[AE,EXT_EU27_2020]", "--labels=False"]
+    monkeypatch.setattr(sys, "argv", ["eurostat-client", *argv])
+    core.main()
+    out, err = capsys.readouterr()
+    assert len(json.loads(out)) == 6  # the fake serves every row
+    assert "no observations for partner EXT_EU27_2020" in err
+    assert "fire" not in err  # not Python's "file:line: Warning" quoting Fire
+    text = log_file.read_text(encoding="utf-8")
+    assert "WARNING - DS-045409: no observations for partner EXT_EU27_2020" in text
+
+
+def test_cli_missing_codes_as_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Under ``-W error`` (here pytest's own filter) it is a one-line error."""
+    monkeypatch.setattr(core, "build_session", _FakeSession)
+    monkeypatch.setattr(sys, "argv", ["eurostat-client", "raw", "x", "--geo", "ZZ"])
+    with pytest.raises(SystemExit) as info:
+        core.main()
+    assert info.value.code == 1
+    assert capsys.readouterr().err.startswith("Error: x: no observations for geo ZZ.")
+
+
+def test_cli_showwarning_passes_other_warnings_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Warnings other than MissingCodesWarning reach Python's own printer."""
+    shown: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(core, "_SHOW_WARNING", lambda *args: shown.append(args))
+    core._cli_showwarning("old", DeprecationWarning, "f.py", 3)
+    assert shown == [("old", DeprecationWarning, "f.py", 3, None, None)]

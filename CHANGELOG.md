@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- Comext support. `COMEXT_BASE` is the endpoint of Comext, Eurostat's detailed
+  international trade database (e.g. `DS-045409`, EU trade by CN8 product).
+  `Eurostat.comext()` and `AsyncEurostat.comext()` return a client for it, and
+  the CLI takes `--comext` (before or after the command). Comext speaks the
+  same JSON-stat API, so every method works on it unchanged, and its requests
+  share the one-request-per-second budget. New README section "Comext
+  (international trade)" with a CN8 example.
+- `MissingCodesWarning`: a filter code with no observation in the response is
+  now reported instead of vanishing. Eurostat answers HTTP 200 either way: the
+  main API drops an unknown code from the categories, Comext keeps it there
+  (with its label) but sends no value. The warning names each such code by
+  dimension, once per request, and points at the caller's line; when nothing
+  matched at all it says so. Codes and dimension names are compared
+  case-insensitively, as the API treats them. The CLI logs it at `WARNING`;
+  `warnings.simplefilter("error", MissingCodesWarning)` makes it an exception.
+  New README section "Empty results and codes without data".
+
+### Fixed
+
+- An empty result in the default shape (`to_dataframe` without `tidy`, and the
+  writers built on it) is now an empty frame with the dimension and label
+  columns and a `float64` `value` column, instead of a frame without columns,
+  so `df["value"]` no longer raises `KeyError` when the filters match nothing.
+  The tidy shape already kept its columns.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added
