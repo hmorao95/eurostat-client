@@ -48,6 +48,61 @@ df = es.to_dataframe("sts_inpr_m", {"geo": "DE", "nace_r2": "C"})
 - **Flags** (e.g. provisional, estimate) are attached as a `flag` field when
   present.
 
+## Comext (international trade)
+
+Comext, Eurostat's database of detailed international trade in goods, has its
+own endpoint ({py:data}`~eurostat_client.COMEXT_BASE`) with the same JSON-stat
+API. {py:meth}`Eurostat.comext() <eurostat_client.Eurostat.comext>` returns a
+client for it ({py:meth}`AsyncEurostat.comext()
+<eurostat_client.AsyncEurostat.comext>` an async one); it takes the
+constructor's other arguments. Every method works as on the main API, and
+Comext requests share the one-request-per-second budget with every other
+client.
+
+```python
+from eurostat_client import Eurostat
+
+cx = Eurostat.comext()
+
+# EU monthly imports (flow 1) of CN8 27101999, lubricating and other heavy
+# oils, from the United Arab Emirates and Qatar, in quantity and in euros.
+df = cx.to_dataframe(
+    "DS-045409",
+    {
+        "reporter": "EU",
+        "partner": ["AE", "QA"],
+        "product": "27101999",
+        "flow": "1",
+        "freq": "M",
+        "indicators": ["QUANTITY_IN_100KG", "VALUE_IN_EUROS"],
+    },
+    sinceTimePeriod="2022-01",
+    tidy=True,
+)
+```
+
+`DS-045409` has the dimensions `freq`, `reporter`, `partner`, `product` (CN8
+codes), `flow` (`1` imports, `2` exports), `indicators` and `time` (`2025-01`).
+Comext has no `unit` dimension: the measure is in `indicators`, a column of its
+own in the tidy shape, and `unit` is `<NA>`. On the command line, pass
+`--comext`.
+
+## Empty results and codes without data
+
+Eurostat does not reject a filter code it has no data for. The main API drops
+a code it does not know from the response; Comext keeps it as a category but
+sends no value. The clients check each filtered dimension against the
+observations they got and issue a
+{py:class}`~eurostat_client.MissingCodesWarning` naming the codes without any
+(an unknown code, or a valid one with no data for the request: the API does not
+tell them apart). Make it an error with
+`warnings.simplefilter("error", MissingCodesWarning)`, or silence it with
+`"ignore"`.
+
+An empty result keeps its columns: `to_dataframe` returns an empty frame with
+the dimension (and label) columns and a `float64` `value` column, so
+`df["value"]` works whether or not anything matched.
+
 ## Tidy output
 
 `to_dataframe(..., tidy=True)` returns the tidy shape shared by the sibling API
@@ -223,6 +278,7 @@ uv run eurostat-client raw iww_go_qnave --geo DE --sinceTimePeriod 2024
 uv run eurostat-client data sts_inpr_m --geo DE --nace_r2 C --tidy --limit 12
 uv run eurostat-client to-parquet inpr.parquet sts_inpr_m --geo DE --tidy
 uv run eurostat-client update-csv inpr.csv sts_inpr_m --geo DE --nace_r2 C
+uv run eurostat-client --comext data DS-045409 --reporter EU --partner '[AE,QA]' --product 27101999 --flow 1 --freq M --indicators VALUE_IN_EUROS --sinceTimePeriod 2025-01 --tidy
 uv run python -m eurostat_client --help
 ```
 
@@ -230,7 +286,8 @@ uv run python -m eurostat_client --help
 `dimensions` prints one line per dimension. `to-parquet` and `update-csv` take
 the output path first, then the dataset and the same filters as `data`, plus
 `--tidy` and `--labels=False`. Pass `--lang fr` before the subcommand for French
-labels.
+labels, and `--comext` (before or after it) to query Comext. A
+`MissingCodesWarning` is printed as a `WARNING` log line on stderr.
 
 Two logging flags work with any command (before or after it):
 

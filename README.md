@@ -20,8 +20,12 @@ the dataset's dimensions. This client unravels that index back into each
 dimension's category, so instead of a packed array you get rows like
 `{"geo": "DE", "geo_label": "Germany", "time": "2022-Q3", "value": 118.4}`.
 
-- Works for any dataset code (`sts_inpr_m`, `iww_go_qnave`, `tran_hv_frmod`, ...).
-- Filters map a dimension to a code or a list of codes.
+- Works for any dataset code (`sts_inpr_m`, `iww_go_qnave`, `tran_hv_frmod`, ...),
+  and for Comext, Eurostat's detailed international trade database
+  (`Eurostat.comext()`, e.g. CN8 trade in `DS-045409`).
+- Filters map a dimension to a code or a list of codes. A requested code with
+  no data in the response is reported with a `MissingCodesWarning` instead of
+  vanishing silently.
 - Decodes each dimension to its code and label, and attaches status flags
   (provisional, estimate, ...).
 - Lists a dataset's dimensions and their `code -> label` maps.
@@ -100,6 +104,92 @@ Notes:
   `time`, passed as keyword arguments.
 - **Flags** (e.g. provisional, estimate) are attached as a `flag` field when
   present.
+
+## Comext (international trade)
+
+Comext, Eurostat's database of detailed international trade in goods, has its
+own endpoint (`COMEXT_BASE`) with the same JSON-stat API. `Eurostat.comext()`
+returns a client for it (`AsyncEurostat.comext()` an async one); it takes the
+constructor's other arguments (`lang`, `timeout`, `requests_per_second`, ...).
+Every method works as on the main API, `tidy=True`, `update_csv` and the CLI
+included, and Comext requests share the one-request-per-second budget with
+every other client.
+
+```python
+from eurostat_client import Eurostat
+
+cx = Eurostat.comext()
+
+# EU monthly imports (flow 1) of CN8 27101999, lubricating and other heavy
+# oils, from the United Arab Emirates and Qatar, in quantity and in euros.
+df = cx.to_dataframe(
+    "DS-045409",
+    {
+        "reporter": "EU",
+        "partner": ["AE", "QA"],
+        "product": "27101999",
+        "flow": "1",
+        "freq": "M",
+        "indicators": ["QUANTITY_IN_100KG", "VALUE_IN_EUROS"],
+    },
+    sinceTimePeriod="2022-01",
+    tidy=True,
+)
+#         date freq reporter partner   product flow         indicators     value  unit
+# 0 2022-01-01    M       EU      AE  27101999    1  QUANTITY_IN_100KG  10246.57  <NA>
+```
+
+`DS-045409` has the dimensions `freq`, `reporter`, `partner`, `product` (CN8
+codes), `flow` (`1` imports, `2` exports), `indicators` and `time` (`2025-01`).
+Comext has no `unit` dimension: the measure is in `indicators`, a column of
+its own in the tidy shape, and `unit` is `<NA>`. Keep `indicators` in mind when
+you sum `value`, or request one indicator. `cx.dimensions("DS-045409", {...})`
+lists the codes and labels of a filtered request.
+
+Comext data comes under Eurostat's terms like the rest; see
+[Data and terms](#data-and-terms) for the trade data that is not for
+commercial reuse.
+
+## Empty results and codes without data
+
+Eurostat does not reject a filter code it has no data for. The main API drops
+a code it does not know from the response; Comext keeps it as a category but
+sends no value. Either way the code's rows are simply missing, and a request
+where no code matches comes back empty, with HTTP 200.
+
+The clients check each filtered dimension against the observations they got
+and issue a `MissingCodesWarning` naming the codes without any, once per
+request:
+
+```python
+import warnings
+
+from eurostat_client import MissingCodesWarning
+
+filters = {
+    "reporter": "EU",
+    "partner": ["AE", "EXT_EU27_2020"],
+    "product": "27101999",
+    "flow": "1",
+    "freq": "M",
+}
+rows = cx.data("DS-045409", filters, sinceTimePeriod="2025-01")
+# MissingCodesWarning: DS-045409: no observations for partner EXT_EU27_2020. Each is
+# either not a code of this dataset or has no data for this request (period and
+# other filters); the other codes' rows are returned as usual.
+
+warnings.simplefilter("error", MissingCodesWarning)  # make it an exception
+warnings.simplefilter("ignore", MissingCodesWarning)  # or silence it
+```
+
+The API does not say whether a code is unknown or just has no data for the
+period and the other filters, so the warning names both cases. Codes and
+dimension names are compared case-insensitively, as the API treats them.
+
+An empty result keeps its columns: `to_dataframe` returns an empty frame with
+the dimension (and label) columns and a `float64` `value` column (the tidy
+shape keeps its own columns), so `df["value"]` works whether or not anything
+matched.
 
 ## Tidy output
 
@@ -247,6 +337,7 @@ uv run eurostat-client raw iww_go_qnave --geo DE --sinceTimePeriod 2024
 uv run eurostat-client data sts_inpr_m --geo DE --nace_r2 C --tidy --limit 12
 uv run eurostat-client to-parquet inpr.parquet sts_inpr_m --geo DE --tidy
 uv run eurostat-client update-csv inpr.csv sts_inpr_m --geo DE --nace_r2 C
+uv run eurostat-client --comext data DS-045409 --reporter EU --partner '[AE,QA]' --product 27101999 --flow 1 --freq M --indicators VALUE_IN_EUROS --sinceTimePeriod 2025-01 --tidy
 uv run python -m eurostat_client --help
 ```
 
@@ -254,7 +345,9 @@ uv run python -m eurostat_client --help
 `dimensions` prints one line per dimension. `to-parquet` and `update-csv` take
 the output path first, then the dataset and the same filters as `data`, plus
 `--tidy` and `--labels=False`.
-Pass `--lang fr` before the subcommand for French labels.
+Pass `--lang fr` before the subcommand for French labels, and `--comext`
+(before or after it) to query Comext. A `MissingCodesWarning` is printed as a
+`WARNING` log line on stderr.
 
 ## Logging
 
@@ -262,7 +355,9 @@ The library logs to the `eurostat_client` logger and stays silent until you
 attach a handler. Each request (dataset and query) and its HTTP status with the
 elapsed time go out at `DEBUG`; one summary line per fetch (the number of
 observations) goes out at `INFO`. The API needs no key, so there is nothing to
-redact. Retries go out at `WARNING`, throttle waits at `DEBUG`, and each poll of
+redact. Requested codes without data are a `MissingCodesWarning` (a Python
+warning, not a log record; the CLI logs it at `WARNING`). Retries go out at
+`WARNING`, throttle waits at `DEBUG`, and each poll of
 an asynchronous extraction at `INFO`. `update_csv` logs what it did at `INFO` (created, already up to
 date, or how many rows it upserted). The async client logs the same lines, and
 `httpx` logs each request URL at `INFO` on its
@@ -303,8 +398,9 @@ of the run; it is not deployed anywhere.
 
 See `AGENTS.md` for the quality gate (ruff, codespell, deptry,
 interrogate, strict mypy, ty and pytest), which CI runs on every push. The tests
-use a fake HTTP session and never call the API; the one test marked `live` is
-deselected by default (run it with `uv run pytest -m live`).
+use a fake HTTP session and never call the API; the tests marked `live` (the
+main API and Comext) are deselected by default (run them with
+`uv run pytest -m live`).
 
 In a clone, `uv sync` uses Python 3.12, set in `.python-version` (uv downloads
 it if needed).

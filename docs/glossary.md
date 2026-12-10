@@ -12,6 +12,12 @@ JSON-stat
   unravels that index into one row per observation. See
   {py:meth}`~eurostat_client.Eurostat.dataset_json` for the raw payload.
 
+Comext
+  Eurostat's database of detailed international trade in goods (for example
+  `DS-045409`, EU trade by CN8 product, partner and flow). It has its own
+  endpoint with the same API; {py:meth}`~eurostat_client.Eurostat.comext`
+  returns a client for it.
+
 dimension
   An axis of a dataset, such as `geo`, `freq`, `unit`, `nace_r2` or `time`.
   Each has categories (codes with labels), listed by

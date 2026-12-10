@@ -17,6 +17,12 @@ polars frame. :meth:`Eurostat.update_csv` keeps a CSV extract current,
 :meth:`Eurostat.to_parquet` writes Parquet, and :class:`AsyncEurostat` fetches
 many datasets concurrently over ``httpx``.
 
+Comext, Eurostat's database of detailed international trade (e.g. ``DS-045409``,
+EU trade by CN8 product), has its own endpoint, :data:`COMEXT_BASE`, with the
+same API: :meth:`Eurostat.comext` returns a client for it. A requested code that
+has no observation in the response (not a code of the dataset, or no data for
+the request) issues a :class:`MissingCodesWarning`.
+
 Dependencies: requests and httpx (required); pandas (optional, for the DataFrame
 methods) with pyarrow (for Parquet); polars (optional, for ``as_polars=True``).
 The shared logging, CLI and polars/Parquet helpers come from ``wrapkit``;
@@ -31,6 +37,12 @@ Example:
         rows = es.data("iww_go_qnave", {"geo": "DE", "freq": "Q", "unit": "THS_T"})
         dims = es.dimensions("iww_go_qnave")
         df = es.to_dataframe("sts_inpr_m", {"geo": ["DE", "FR"], "nace_r2": "C"})
+
+        trade = Eurostat.comext().to_dataframe(
+            "DS-045409",
+            {"reporter": "EU", "partner": ["AE", "QA"], "product": "27101999"},
+            sinceTimePeriod="2022-01",
+        )
 """
 
 from __future__ import annotations
@@ -39,11 +51,12 @@ import asyncio  # Backs the async client's concurrency limit and poll sleeps.
 import json
 import re  # Parses Eurostat time codes and snake-cases dimension ids.
 import time  # Times each request for the debug log and paces polls.
+import warnings  # Reports requested codes that have no observation.
 from collections.abc import Mapping
 from datetime import datetime
 from math import prod
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TextIO, overload
 
 import httpx  # Async HTTP client backing :class:`AsyncEurostat`.
 import requests
@@ -60,15 +73,34 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BASE",
+    "COMEXT_BASE",
     "RATE_LIMIT",
     "AsyncEurostat",
     "Eurostat",
     "ExtractionPendingError",
+    "MissingCodesWarning",
     "build_session",
     "main",
 ]
 
 BASE = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data"
+
+# Comext, Eurostat's detailed international trade database (datasets such as
+# DS-045409, EU trade by CN8 product), is served from its own endpoint with the
+# same JSON-stat API. Same host, so it shares the rate limit below.
+COMEXT_BASE = (
+    "https://ec.europa.eu/eurostat/api/comext/dissemination/statistics/1.0/data"
+)
+
+# The package's own directory: a MissingCodesWarning skips the frames in it, so
+# it points at the caller's line however deep the call chain is.
+_PACKAGE_DIR = str(Path(__file__).parent)
+
+# The containers a filter value may come in; anything else is one code.
+_CODE_LISTS = (list, tuple, set, frozenset)
+
+# At most this many unobserved codes per dimension are named in the warning.
+_MAX_CODES_SHOWN = 10
 
 # The package logger. As a library it only emits records; the NullHandler keeps
 # them silent until an application (or the CLI, see ``_configure_logging``)
@@ -151,6 +183,26 @@ class ExtractionPendingError(RuntimeError):
     ``async_poll_interval`` seconds; this is raised once ``async_timeout``
     seconds have passed without data. Sending the same request later picks up
     the prepared data.
+    """
+
+
+class MissingCodesWarning(UserWarning):
+    """
+    A requested code has no observation in the response.
+
+    Eurostat does not reject a filter code it has no data for. The
+    dissemination API drops an unknown code from the dimension's categories;
+    Comext keeps it there, with its label, but sends no value for it. Either
+    way the code is missing from the rows (and a request where every code is
+    missing comes back empty) without an error. The clients compare each
+    filtered dimension's requested codes with the observations they got and
+    issue this warning, naming the codes, once per request.
+
+    A code is named whether it is not a code of the dataset at all or a valid
+    code with no data for the request (period and other filters): the API does
+    not tell the two apart. The other codes' rows are returned as usual. To
+    make it an error, ``warnings.simplefilter("error", MissingCodesWarning)``;
+    to silence it, ``warnings.simplefilter("ignore", MissingCodesWarning)``.
     """
 
 
@@ -319,6 +371,24 @@ class Eurostat:
         self.async_poll_interval = async_poll_interval
         self.async_timeout = async_timeout
 
+    @classmethod
+    def comext(cls, **kwargs: Any) -> Self:
+        """
+        Create a client for Comext, Eurostat's international trade database.
+
+        Comext (detailed trade in goods by CN8 product, partner and flow, e.g.
+        dataset ``DS-045409``) is served from :data:`COMEXT_BASE` with the same
+        JSON-stat API, so every method works on it unchanged. Its requests
+        share the rate limit with every other client.
+
+        Args:
+            **kwargs (Any): Any constructor argument except ``base``.
+
+        Returns:
+            Self: A client whose ``base`` is :data:`COMEXT_BASE`.
+        """
+        return cls(base=COMEXT_BASE, **kwargs)
+
     # ---- raw fetch -----------------------------------------------------
 
     def dataset_json(
@@ -331,6 +401,9 @@ class Eurostat:
         repeated query keys, e.g. ``{"geo": ["DE", "FR"]}``). ``extra`` passes
         through any other query parameter, such as ``sinceTimePeriod``,
         ``untilTimePeriod``, ``time`` or ``lang``.
+
+        A filter code with no observation in the response (see
+        :class:`MissingCodesWarning`) is reported with that warning.
 
         Args:
             dataset (str): The Eurostat dataset code, e.g. ``iww_go_qnave``.
@@ -385,6 +458,7 @@ class Eurostat:
         resp.raise_for_status()
         # A body that is not JSON raises its decode error here.
         payload: dict[str, Any] = resp.json() if body is None else body
+        _warn_missing(dataset, payload, params)
         return payload
 
     # ---- tidy observations --------------------------------------------
@@ -525,7 +599,9 @@ class Eurostat:
 
         By default the frame has one column per dimension code, a
         ``<dim>_label`` column next to each (unless ``include_labels=False``),
-        ``value`` and, when any observation carries one, ``flag``.
+        ``value`` and, when any observation carries one, ``flag``. A request
+        that matches no observation gives an empty frame with these columns
+        (``value`` as ``float64``, no ``flag``), in either shape.
 
         With ``tidy=True`` it has exactly the columns ``date``, the dimension
         codes, ``value`` and ``unit``, in that order: ``date`` is the start of
@@ -748,7 +824,7 @@ def _query(
     for name, value in params.items():
         # requests and httpx send nothing for an empty list, so ``geo=[]`` would
         # silently become "every geo"; refuse it instead.
-        if isinstance(value, (list, tuple, set, frozenset)) and not value:
+        if isinstance(value, _CODE_LISTS) and not value:
             msg = f"empty filter list for {name!r}; pass at least one code or omit it"
             raise ValueError(msg)
     return params
@@ -934,6 +1010,11 @@ def _payload_frame(
     """
     Turn a JSON-stat payload into the default or the tidy DataFrame.
 
+    A payload without observations gives an empty frame that still has its
+    columns: in the default shape each dimension (and its ``_label`` column)
+    as text and ``value`` as ``float64``; ``flag`` only appears when some
+    observation carries one.
+
     Args:
         payload (dict[str, Any]): The JSON-stat payload.
         tidy (bool): Build the tidy shape instead of the default one.
@@ -953,7 +1034,18 @@ def _payload_frame(
     if tidy:
         rows = list(_tidy(payload, include_labels=False))
         return _to_tidy(rows, list(payload["id"]), _time_dim(payload))
-    return pd.DataFrame(list(_tidy(payload, include_labels=include_labels)))
+    rows = list(_tidy(payload, include_labels=include_labels))
+    if rows:
+        return pd.DataFrame(rows)
+    # No observations: keep the columns the rows would have had, so code such as
+    # ``df["value"]`` works on an empty result too.
+    columns: dict[str, pd.Series] = {}
+    for dim_id in payload["id"]:
+        columns[dim_id] = pd.Series(dtype=str)
+        if include_labels:
+            columns[f"{dim_id}{_LABEL_SUFFIX}"] = pd.Series(dtype=str)
+    columns["value"] = pd.Series(dtype="float64")
+    return pd.DataFrame(columns)
 
 
 def _as_polars(frame: pd.DataFrame) -> pl.DataFrame:
@@ -1110,8 +1202,7 @@ def _select_new(
     import pandas as pd
 
     fresh = fresh.reset_index(drop=True)
-    # An empty pull (e.g. polling before new data exists) has nothing new; in
-    # the default shape it has no columns either, so there is no key to join.
+    # An empty pull (e.g. polling before new data exists) has nothing new.
     if fresh.empty:
         return fresh
     # No history, or a prior extract of another shape: everything is new.
@@ -1185,7 +1276,7 @@ def _update_csv(path: Path, fresh: pd.DataFrame) -> pd.DataFrame:
         run); empty when the file was already up to date or the pull was empty.
     """
     # An empty pull adds nothing: leave the file as it is (or unwritten, so a
-    # first run does not store an extract without columns).
+    # first run does not store an extract without rows).
     if fresh.empty:
         _log.info("The fresh pull is empty; %s left as it is", path)
         return fresh
@@ -1230,8 +1321,7 @@ def _tidy(payload: dict[str, Any], *, include_labels: bool) -> Iterator[dict[str
     """
     ids: list[str] = payload["id"]
     sizes: list[int] = payload["size"]
-    # Strides for a row-major flattened array.
-    strides = [prod(sizes[j + 1 :]) for j in range(len(sizes))]
+    strides = _strides(sizes)
     # Position -> code for each dimension.
     pos_to_code: dict[str, dict[int, str]] = {}
     labels_of: dict[str, dict[str, str]] = {}
@@ -1240,12 +1330,8 @@ def _tidy(payload: dict[str, Any], *, include_labels: bool) -> Iterator[dict[str
         pos_to_code[dim_id] = {p: c for c, p in cats["index"].items()}
         labels_of[dim_id] = cats.get("label", {})
 
-    values = payload.get("value", {})
     status: dict[Any, Any] = payload.get("status", {}) or {}
-    items: Iterable[tuple[Any, Any]] = (
-        values.items() if isinstance(values, dict) else enumerate(values)
-    )
-    for key, val in items:
+    for key, val in _value_items(payload):
         if val is None:
             continue
         flat = int(key)
@@ -1261,6 +1347,206 @@ def _tidy(payload: dict[str, Any], *, include_labels: bool) -> Iterator[dict[str
         if flag:
             row["flag"] = flag
         yield row
+
+
+def _strides(sizes: list[int]) -> list[int]:
+    """
+    Return the strides of a row-major array with the given dimension sizes.
+
+    Args:
+        sizes (list[int]): The number of categories of each dimension, in order.
+
+    Returns:
+        list[int]: How far the flat index moves per step of each dimension.
+    """
+    return [prod(sizes[j + 1 :]) for j in range(len(sizes))]
+
+
+def _value_items(payload: dict[str, Any]) -> Iterable[tuple[Any, Any]]:
+    """
+    Return a payload's ``(flat index, value)`` pairs, null cells included.
+
+    JSON-stat sends ``value`` either as a dict keyed by the flat index (as a
+    string) or as a list.
+
+    Args:
+        payload (dict[str, Any]): The JSON-stat payload.
+
+    Returns:
+        Iterable[tuple[Any, Any]]: The pairs, in the payload's order.
+    """
+    values = payload.get("value", {})
+    return values.items() if isinstance(values, dict) else enumerate(values)
+
+
+# --------------------------------------------------------------------------- #
+# Requested codes without observations (MissingCodesWarning)
+# --------------------------------------------------------------------------- #
+
+
+def _requested_codes(
+    ids: list[str], params: Mapping[str, Any]
+) -> dict[int, dict[str, str]]:
+    """
+    Collect the filter codes sent for each of a payload's dimensions.
+
+    A query parameter is a filter when it is named after a dimension (compared
+    case-insensitively, as the API does); ``format``, ``lang``,
+    ``sinceTimePeriod`` and the like are not. Codes are compared
+    case-insensitively too: the API accepts ``ae`` and answers with ``AE``.
+
+    Args:
+        ids (list[str]): The payload's dimension ids, in order.
+        params (Mapping[str, Any]): The query parameters that were sent.
+
+    Returns:
+        dict[int, dict[str, str]]: For each filtered dimension's position, its
+        codes as ``{casefolded: as requested}``, in request order.
+    """
+    position = {dim_id.casefold(): j for j, dim_id in enumerate(ids)}
+    wanted: dict[int, dict[str, str]] = {}
+    for name, value in params.items():
+        j = position.get(str(name).casefold())
+        if j is None:
+            continue
+        # A number is a code too (Fire reads ``--flow 1`` as the int 1).
+        codes = value if isinstance(value, _CODE_LISTS) else [value]
+        wanted.setdefault(j, {}).update({str(c).casefold(): str(c) for c in codes})
+    return wanted
+
+
+def _unobserved(
+    payload: dict[str, Any], wanted: dict[int, dict[str, str]]
+) -> dict[int, set[str]]:
+    """
+    Find which requested codes the payload lists but has no value for.
+
+    Scans the values once, ticking off the category positions of the requested
+    codes, and stops as soon as every one has a value, so a request whose
+    codes all have data costs a few steps.
+
+    Args:
+        payload (dict[str, Any]): The JSON-stat payload.
+        wanted (dict[int, dict[str, str]]): From :func:`_requested_codes`.
+
+    Returns:
+        dict[int, set[str]]: For each filtered dimension's position, the
+        casefolded codes it lists in its categories that have no value.
+    """
+    ids: list[str] = payload["id"]
+    sizes: list[int] = payload["size"]
+    strides = _strides(sizes)
+    pending: dict[int, dict[int, str]] = {}
+    for j, codes in wanted.items():
+        index: dict[str, int] = payload["dimension"][ids[j]]["category"]["index"]
+        pending[j] = {
+            p: c.casefold() for c, p in index.items() if c.casefold() in codes
+        }
+    for key, val in _value_items(payload):
+        if not any(pending.values()):
+            break
+        if val is None:
+            continue
+        flat = int(key)
+        for j, left in pending.items():
+            left.pop((flat // strides[j]) % sizes[j], None)
+    return {j: set(left.values()) for j, left in pending.items()}
+
+
+def _missing_codes(
+    payload: dict[str, Any], params: Mapping[str, Any]
+) -> dict[str, list[str]]:
+    """
+    Return the requested codes that have no observation in a payload.
+
+    A code is missing when the dimension's categories do not list it (the
+    dissemination API drops codes it does not know) or list it without any
+    value (Comext keeps them, with labels).
+
+    Args:
+        payload (dict[str, Any]): The JSON-stat payload.
+        params (Mapping[str, Any]): The query parameters that were sent.
+
+    Returns:
+        dict[str, list[str]]: The missing codes as requested, by dimension id,
+        in request order; empty when every requested code has an observation.
+    """
+    ids: list[str] = payload.get("id") or []
+    wanted = _requested_codes(ids, params)
+    if not wanted:
+        return {}
+    unobserved = _unobserved(payload, wanted)
+    missing: dict[str, list[str]] = {}
+    for j, codes in wanted.items():
+        index: dict[str, int] = payload["dimension"][ids[j]]["category"]["index"]
+        listed = {c.casefold() for c in index}
+        gone = [
+            code
+            for folded, code in codes.items()
+            if folded not in listed or folded in unobserved[j]
+        ]
+        if gone:
+            missing[ids[j]] = gone
+    return missing
+
+
+def _missing_message(
+    dataset: str, missing: dict[str, list[str]], *, empty: bool
+) -> str:
+    """
+    Build the text of a :class:`MissingCodesWarning`.
+
+    Args:
+        dataset (str): The dataset code.
+        missing (dict[str, list[str]]): From :func:`_missing_codes`.
+        empty (bool): The response has no observation at all, so every
+            requested code is missing and no single one can be blamed.
+
+    Returns:
+        str: The message, naming at most ``_MAX_CODES_SHOWN`` codes per
+        dimension.
+    """
+    parts = []
+    for dim_id, codes in missing.items():
+        shown = ", ".join(codes[:_MAX_CODES_SHOWN])
+        more = len(codes) - _MAX_CODES_SHOWN
+        parts.append(f"{dim_id} {shown}" + (f" and {more} more" if more > 0 else ""))
+    listed = "; ".join(parts)
+    if empty:
+        return (
+            f"{dataset}: the request matched no observations ({listed}). A code "
+            "may not belong to this dataset, or this combination has no data for "
+            "the requested period."
+        )
+    return (
+        f"{dataset}: no observations for {listed}. Each is either not a code of "
+        "this dataset or has no data for this request (period and other "
+        "filters); the other codes' rows are returned as usual."
+    )
+
+
+def _warn_missing(
+    dataset: str, payload: dict[str, Any], params: Mapping[str, Any]
+) -> None:
+    """
+    Issue a :class:`MissingCodesWarning` if requested codes have no data.
+
+    The warning skips this package's frames, so it points at the caller's line.
+
+    Args:
+        dataset (str): The dataset code.
+        payload (dict[str, Any]): The JSON-stat payload.
+        params (Mapping[str, Any]): The query parameters that were sent.
+    """
+    missing = _missing_codes(payload, params)
+    if not missing:
+        return
+    empty = all(val is None for _, val in _value_items(payload))
+    warnings.warn(
+        _missing_message(dataset, missing, empty=empty),
+        MissingCodesWarning,
+        skip_file_prefixes=(_PACKAGE_DIR,),
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -1364,6 +1650,19 @@ class AsyncEurostat:
         self._owns_client = client is None
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
+    @classmethod
+    def comext(cls, **kwargs: Any) -> Self:
+        """
+        Create an async client for Comext (async :meth:`Eurostat.comext`).
+
+        Args:
+            **kwargs (Any): Any constructor argument except ``base``.
+
+        Returns:
+            Self: An async client whose ``base`` is :data:`COMEXT_BASE`.
+        """
+        return cls(base=COMEXT_BASE, **kwargs)
+
     async def __aenter__(self) -> AsyncEurostat:  # ruff: ignore[non-self-return-type] - concrete class is fine
         """
         Enter the async context.
@@ -1455,6 +1754,7 @@ class AsyncEurostat:
         resp.raise_for_status()
         # A body that is not JSON raises its decode error here.
         payload: dict[str, Any] = resp.json() if body is None else body
+        _warn_missing(dataset, payload, params)
         return payload
 
     async def iter_data(
@@ -1703,7 +2003,7 @@ class _Cli:
     is written as ``--geo '[DE,FR]'``. Methods return JSON or plain text.
 
     The constructor's parameters become global flags, accepted with any
-    command: ``--lang``, ``--log-level`` and ``--log-file``.
+    command: ``--lang``, ``--log-level``, ``--log-file`` and ``--comext``.
     """
 
     def __init__(
@@ -1711,6 +2011,8 @@ class _Cli:
         lang: str = "en",
         log_level: str = "WARNING",
         log_file: str | None = None,
+        *,
+        comext: bool = False,
     ) -> None:
         """
         Set up CLI logging and the default client.
@@ -1724,9 +2026,11 @@ class _Cli:
                 stderr, so command output on stdout stays clean.
             log_file (str | None): Append a full DEBUG log with timestamps to
                 this file.
+            comext (bool): Query Comext (:data:`COMEXT_BASE`), the
+                international trade database, instead of the main API.
         """
         _configure_logging(log_level, str(log_file) if log_file else None)
-        self._es = Eurostat(lang=lang)
+        self._es = Eurostat.comext(lang=lang) if comext else Eurostat(lang=lang)
 
     def data(
         self,
@@ -1873,6 +2177,40 @@ class _Cli:
         return f"Wrote {len(changed):,} new/revised rows -> {path}"
 
 
+# Python's own warning printer, which the CLI keeps for every other warning.
+_SHOW_WARNING = warnings.showwarning
+
+
+def _cli_showwarning(  # ruff: ignore[too-many-arguments, too-many-positional-arguments] - the signature of warnings.showwarning
+    message: Warning | str,
+    category: type[Warning],
+    filename: str,
+    lineno: int,
+    file: TextIO | None = None,
+    line: str | None = None,
+) -> None:
+    """
+    Show a warning on the command line.
+
+    A :class:`MissingCodesWarning` becomes a WARNING record of the package
+    logger, so it reads like the CLI's other log lines (instead of quoting a
+    line inside Fire) and reaches ``--log-file``. Other warnings are printed as
+    Python prints them.
+
+    Args:
+        message (Warning | str): The warning.
+        category (type[Warning]): Its class.
+        filename (str): The file it is attributed to.
+        lineno (int): The line it is attributed to.
+        file (TextIO | None): Where Python would print it.
+        line (str | None): The source line Python would quote.
+    """
+    if issubclass(category, MissingCodesWarning):
+        _log.warning("%s", message)
+        return
+    _SHOW_WARNING(message, category, filename, lineno, file, line)
+
+
 def main() -> None:
     """
     Run the Fire-generated command-line interface.
@@ -1884,19 +2222,34 @@ def main() -> None:
         eurostat-client categories tran_hv_frmod geo --geo DE
         eurostat-client data sts_inpr_m --geo DE --nace_r2 C --tidy
         eurostat-client update-csv inpr.csv sts_inpr_m --geo DE --tidy
+        eurostat-client --comext data DS-045409 --reporter EU --partner AE \
+            --product 27101999 --flow 1 --freq M --sinceTimePeriod 2025-01
 
     An expected error (HTTP failure, unknown dimension) prints a one-line
     ``Error: ...`` on stderr and exits with code 1; the traceback goes to the
     log (shown with ``--log-level DEBUG`` and always written to ``--log-file``).
-    A bare ``--tidy`` or ``--labels`` works before or after other arguments.
+    A bare ``--tidy``, ``--labels`` or ``--comext`` works before or after other
+    arguments. A :class:`MissingCodesWarning` is logged at WARNING (shown on
+    stderr and kept in ``--log-file``); under ``-W error`` it is an expected
+    error like the others.
     """
-    run(
-        _Cli,
-        name="eurostat-client",
-        logger=_log,
-        expected=(requests.RequestException, ValueError, KeyError),
-        bool_flags=("tidy", "labels"),
-    )
+    with warnings.catch_warnings():
+        # Restored on exit, so only this run's warnings are rerouted. Assigning
+        # warnings.showwarning is the documented way to replace it; ty reads
+        # the module function as a fixed declaration (mypy accepts it).
+        warnings.showwarning = _cli_showwarning  # ty: ignore[invalid-assignment]
+        run(
+            _Cli,
+            name="eurostat-client",
+            logger=_log,
+            expected=(
+                requests.RequestException,
+                ValueError,
+                KeyError,
+                MissingCodesWarning,
+            ),
+            bool_flags=("tidy", "labels", "comext"),
+        )
 
 
 if __name__ == "__main__":

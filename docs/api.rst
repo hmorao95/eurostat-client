@@ -14,10 +14,12 @@ Clients
    :undoc-members:
    :show-inheritance:
 
-Errors
-------
+Errors and warnings
+-------------------
 
 .. autoexception:: eurostat_client.ExtractionPendingError
+
+.. autoexception:: eurostat_client.MissingCodesWarning
 
 Helpers
 -------
@@ -32,6 +34,13 @@ Constants
    The default dissemination API data endpoint,
    ``https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data``.
    A dataset's JSON-stat response is fetched from ``BASE/<dataset code>``.
+
+.. data:: eurostat_client.COMEXT_BASE
+
+   The Comext (international trade) data endpoint,
+   ``https://ec.europa.eu/eurostat/api/comext/dissemination/statistics/1.0/data``,
+   with the same API. :meth:`eurostat_client.Eurostat.comext` returns a client
+   for it.
 
 .. data:: eurostat_client.RATE_LIMIT
 
