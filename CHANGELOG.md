@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   `warnings.simplefilter("error", MissingCodesWarning)` makes it an exception.
   New README section "Empty results and codes without data".
 
+### Changed
+
+- Contributor tooling only: `CLAUDE.md` now just points to `AGENTS.md`, which
+  gains "Writing for human readers" and "Code review" sections; an
+  `.editorconfig` and a pull-request template are added. The pre-commit hooks
+  are pinned to commit SHAs and also validate `pyproject.toml`, check `uv.lock`
+  and lint the workflows (zizmor, actionlint, check-github-workflows).
+
 ### Fixed
 
 - An empty result in the default shape (`to_dataframe` without `tidy`, and the
@@ -33,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   columns and a `float64` `value` column, instead of a frame without columns,
   so `df["value"]` no longer raises `KeyError` when the filters match nothing.
   The tidy shape already kept its columns.
+
+### Security
+
+- The workflows pin every action to a commit SHA, check out without keeping
+  the token, and run with read-only permissions unless a job needs more.
+  Dependabot waits seven days before proposing a new release.
 
 ## [0.3.0] - 2026-12-06
 
