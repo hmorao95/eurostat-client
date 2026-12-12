@@ -14,9 +14,21 @@ DataFrame, and has a python-fire CLI.
 
 Layout:
 
-- `src/eurostat_client/`: the package (`core.py` is the whole implementation;
-  `__init__.py` re-exports; `__main__.py` enables `python -m`; `py.typed`).
-- `tests/`: network-mocked pytest suite (no API calls by default).
+- `src/eurostat_client/`: the package.
+  - `__init__.py` re-exports the public names and defines `__version__`;
+    `__main__.py` enables `python -m eurostat_client`; `py.typed`.
+  - `cli.py`: the python-fire CLI (`_Cli`, `main()`) and `cli()`, the
+    console-script target.
+  - `client.py`: `Eurostat`, `AsyncEurostat`, `build_session`, `BASE`,
+    `COMEXT_BASE` and `RATE_LIMIT`; the only module that makes HTTP requests.
+  - `exceptions.py`: `ExtractionPendingError` and `MissingCodesWarning`.
+  - `jsonstat.py`: unpacks JSON-stat payloads into rows and the wide, tidy
+    and polars frames.
+  - `incremental.py`: the `update_csv` / `new_observations` helpers.
+  - `missing_codes.py`: finds requested codes without observations.
+- `tests/`: network-mocked pytest suite (no API calls by default): one
+  `test_<module>.py` per module, the fake sessions and synthetic payloads in
+  `fakes.py`, shared fixtures in `conftest.py`, live tests in `test_live.py`.
 
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
 pinned by git tag in `pyproject.toml`: the package logger, CLI logging
@@ -120,10 +132,10 @@ versions in `uv.lock` if it moved them past those.
 ## Tests
 
 - Never hit the network. Stub `session.get` with the fake session in
-  `tests/test_eurostat_client.py` (`_FakeSession`, `_client`).
+  `tests/fakes.py` (`FakeSession`, `make_client`).
 - A test that needs the real API must be marked `@pytest.mark.live`; those are
   deselected by default (`uv run pytest -m live` runs them).
-- CLI tests drive fire directly: `fire.Fire(cli, command=[...])`.
+- CLI tests drive fire directly: `fire.Fire(es_cli._Cli, command=[...])`.
 - Add tests for every new behavior; keep coverage healthy.
 
 ## Dependencies
@@ -182,12 +194,13 @@ Eurostat's terms forbid redistributing is committed or shipped in the package.
   1. move the `[Unreleased]` changelog items under a new `## [X.Y.Z] - <date>`
      section and update the compare links at the bottom;
   2. bump the version in **`pyproject.toml`**, **`CITATION.cff`**, the README
-     citation line, and **`uv.lock`** (`uv lock`);
+     citation line, `__version__` in **`src/eurostat_client/__init__.py`**,
+     and **`uv.lock`** (`uv lock`);
   3. commit, push, wait for CI;
   4. `git tag -a vX.Y.Z` and `gh release create vX.Y.Z`.
 - Publishing: a published GitHub release runs
   `.github/workflows/publish.yml` (`uv build` + `uv publish` via PyPI Trusted
-  Publishing, no token), after checking that the tag, `pyproject.toml` and
-  `CITATION.cff` versions agree. It can also be run by hand. The PyPI
+  Publishing, no token), after checking that the tag, `pyproject.toml`,
+  `CITATION.cff` and `__version__` versions agree. It can also be run by hand. The PyPI
   distribution is `eurostat-client`; wrapkit comes from PyPI. A Trusted Publisher and the
   `pypi` environment must exist before the first release.

@@ -2,9 +2,9 @@
 Public package interface for :mod:`eurostat_client`.
 
 This package wraps the Eurostat dissemination API (EU open statistics) and
-unpacks its JSON-stat responses into tidy per-observation rows. The
-implementation lives in :mod:`eurostat_client.core`; ``from eurostat_client
-import Eurostat`` is enough.
+unpacks its JSON-stat responses into tidy per-observation rows. The clients
+live in :mod:`eurostat_client.client` and the command line in
+:mod:`eurostat_client.cli`; ``from eurostat_client import Eurostat`` is enough.
 
 Exports:
     Eurostat: The client for fetching datasets and describing their dimensions.
@@ -20,17 +20,19 @@ Exports:
 
 from __future__ import annotations
 
-from eurostat_client.core import (
+from eurostat_client.cli import main
+from eurostat_client.client import (
     BASE,
     COMEXT_BASE,
     RATE_LIMIT,
     AsyncEurostat,
     Eurostat,
-    ExtractionPendingError,
-    MissingCodesWarning,
     build_session,
-    main,
 )
+from eurostat_client.exceptions import ExtractionPendingError, MissingCodesWarning
+
+#: The package version (kept equal to pyproject.toml and CITATION.cff).
+__version__ = "0.3.0"
 
 __all__ = [
     "BASE",
