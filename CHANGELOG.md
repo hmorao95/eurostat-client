@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
 ### Added
 
 - Comext support. `COMEXT_BASE` is the endpoint of Comext, Eurostat's detailed
@@ -28,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- The documentation is published to GitHub Pages, at
+  <https://hmorao95.github.io/eurostat-client/>: the Docs workflow deploys the
+  site on pushes to `main` instead of keeping it as a run artifact.
 - Code moved to the standard wrapper layout: `core.py` is split into
   `cli.py` (the CLI), `client.py` (`Eurostat`, `AsyncEurostat`,
   `build_session`), `exceptions.py` (`ExtractionPendingError`,
@@ -286,7 +291,8 @@ installable, typed package with a command-line interface, tests and CI.
 
 - `requirements.txt` (replaced by `pyproject.toml` and `uv.lock`).
 
-[Unreleased]: https://github.com/hmorao95/eurostat-client/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/hmorao95/eurostat-client/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/hmorao95/eurostat-client/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/hmorao95/eurostat-client/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/hmorao95/eurostat-client/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/hmorao95/eurostat-client/compare/v0.2.2...v0.2.3
