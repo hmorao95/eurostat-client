@@ -393,8 +393,8 @@ A Sphinx site (installation, usage, API reference, glossary, changelog) lives in
 `docs/`. Build it locally with
 `uv run --group docs sphinx-build docs docs/_build/html` and open
 `docs/_build/html/index.html`. CI builds it on every push and pull request
-(warnings are errors) and keeps the HTML as a downloadable `docs-html` artifact
-of the run; it is not deployed anywhere.
+(warnings are errors) and publishes it to
+<https://hmorao95.github.io/eurostat-client/> from `main`.
 
 ## Layout
 
@@ -461,7 +461,7 @@ it if needed).
 
 If you use this package, please cite it (see `CITATION.cff`):
 
-> Morão, H. (2026). *eurostat-client* (version 0.3.0). https://pypi.org/project/eurostat-client/
+> Morão, H. (2026). *eurostat-client* (version 0.4.0). https://pypi.org/project/eurostat-client/
 
 ## Data and terms
 

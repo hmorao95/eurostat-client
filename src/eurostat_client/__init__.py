@@ -32,7 +32,7 @@ from eurostat_client.client import (
 from eurostat_client.exceptions import ExtractionPendingError, MissingCodesWarning
 
 #: The package version (kept equal to pyproject.toml and CITATION.cff).
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "BASE",
