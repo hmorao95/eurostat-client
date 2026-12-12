@@ -28,6 +28,15 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- Code moved to the standard wrapper layout: `core.py` is split into
+  `cli.py` (the CLI), `client.py` (`Eurostat`, `AsyncEurostat`,
+  `build_session`), `exceptions.py` (`ExtractionPendingError`,
+  `MissingCodesWarning`), `jsonstat.py`, `incremental.py` and
+  `missing_codes.py`, and `__version__` is defined in
+  `eurostat_client/__init__.py`. The console script now targets
+  `eurostat_client.cli:cli`, which also writes UTF-8 when its output is
+  piped. Public imports from `eurostat_client` are unchanged;
+  `eurostat_client.core` is gone.
 - Contributor tooling only: `CLAUDE.md` now just points to `AGENTS.md`, which
   gains "Writing for human readers" and "Code review" sections; an
   `.editorconfig` and a pull-request template are added. The pre-commit hooks

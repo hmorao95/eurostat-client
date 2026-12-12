@@ -44,7 +44,9 @@ Changelog = "https://github.com/hmorao95/eurostat-client/blob/main/CHANGELOG.md"
 Issues = "https://github.com/hmorao95/eurostat-client/issues"
 
 [project.scripts]
-eurostat-client = "eurostat_client.core:main"
+# cli(), not main() directly: the console-script wrapper passes the entry
+# point's return value to sys.exit; cli() returns None and sets UTF-8 pipes.
+eurostat-client = "eurostat_client.cli:cli"
 
 [dependency-groups]
 dev = [

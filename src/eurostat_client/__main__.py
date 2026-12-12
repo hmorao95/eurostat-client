@@ -1,14 +1,10 @@
 """
-Module entry point enabling ``python -m eurostat_client``.
+Run the command-line interface as ``python -m eurostat_client``.
 
-Running the package as a module delegates to :func:`eurostat_client.core.main`,
-which launches the Fire-generated command-line interface, the same as the
-``eurostat-client`` console script.
+The ``eurostat-client`` console script runs the same :func:`eurostat_client.cli.cli`.
 """
 
-from __future__ import annotations
-
-from eurostat_client.core import main
+from eurostat_client.cli import cli
 
 if __name__ == "__main__":
-    main()
+    cli()

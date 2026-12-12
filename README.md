@@ -1,12 +1,14 @@
 # eurostat-client
 
 [![Tests](https://github.com/hmorao95/eurostat-client/actions/workflows/ci.yml/badge.svg)](https://github.com/hmorao95/eurostat-client/actions/workflows/ci.yml)
+[![Docs](https://github.com/hmorao95/eurostat-client/actions/workflows/docs.yml/badge.svg)](https://github.com/hmorao95/eurostat-client/actions/workflows/docs.yml)
 [![PyPI](https://img.shields.io/pypi/v/eurostat-client.svg)](https://pypi.org/project/eurostat-client/)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://img.shields.io/badge/mypy-checked-2a6db2.svg)](https://mypy-lang.org/)
 [![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit)
+[![zizmor](https://img.shields.io/badge/%F0%9F%8C%88-zizmor-white?labelColor=white)](https://zizmor.sh/)
 [![Keep a Changelog](https://img.shields.io/badge/changelog-Keep%20a%20Changelog-orange.svg)](https://keepachangelog.com)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
@@ -393,6 +395,56 @@ A Sphinx site (installation, usage, API reference, glossary, changelog) lives in
 `docs/_build/html/index.html`. CI builds it on every push and pull request
 (warnings are errors) and keeps the HTML as a downloadable `docs-html` artifact
 of the run; it is not deployed anywhere.
+
+## Layout
+
+<!-- docs-layout-start -->
+
+The package follows the [layout shared by every wrapkit-based
+wrapper](https://github.com/hmorao95/wrapkit#wrapper-layout): `client.py` is
+the only module that makes HTTP requests and `cli.py` holds the command line
+and its entry point `eurostat_client.cli:cli`.
+
+```text
+src/eurostat_client/
+  __init__.py            Public package interface for `eurostat_client`.
+  __main__.py            Run the command-line interface as
+                         `python -m eurostat_client`.
+  cli.py                 Command-line interface of `eurostat_client`, built
+                         with python-fire.
+  client.py              Eurostat client: the EU open statistics dissemination
+                         API.
+  exceptions.py          Exception and warning classes of `eurostat_client`.
+  incremental.py         Helpers for incremental updates of a stored extract;
+                         no HTTP.
+  jsonstat.py            Unpack Eurostat's JSON-stat payloads into rows and
+                         frames; no HTTP.
+  missing_codes.py       Find requested codes that have no observation; no
+                         HTTP.
+tests/
+  conftest.py            Shared pytest fixtures: an instant throttle with a
+                         fresh history, and logger cleanup.
+  fakes.py               Synthetic JSON-stat payloads and fake HTTP sessions
+                         for the tests.
+  test_cli.py            Tests for `eurostat_client.cli`; the network is faked
+                         throughout.
+  test_client.py         Tests for `eurostat_client.client`: the sync and async
+                         clients, with faked HTTP.
+  test_exceptions.py     Tests for `eurostat_client.exceptions`.
+  test_incremental.py    Tests for `eurostat_client.incremental`: Parquet,
+                         update_csv and new_observations.
+  test_init.py           Tests for the package interface: exports and versions.
+  test_jsonstat.py       Tests for `eurostat_client.jsonstat`: unpacking, tidy
+                         and polars output.
+  test_live.py           Live tests against the real Eurostat API (run with
+                         `pytest -m live`).
+  test_main.py           Tests for `python -m eurostat_client`.
+  test_missing_codes.py  Tests for `eurostat_client.missing_codes`: the
+                         MissingCodesWarning.
+docs/                    Sphinx site.
+```
+
+<!-- docs-layout-end -->
 
 ## Development
 
