@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Security
+
+- Requires wrapkit 0.5 (was 0.4.0 or later), which carries wrapkit 0.4.1's
+  security fixes. Excel output stored text starting with `=` from the API as a
+  live formula, which ran when the file was opened; it is now stored as text.
+  A key logged by a child logger reached the console and `--log-file`
+  unmasked. An unexpected CLI error printed its traceback, with any key in a
+  URL, in clear; it is now masked and exits 1.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added
