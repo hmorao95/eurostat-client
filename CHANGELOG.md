@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Changed
+
+- Require wrapkit 0.6 (`wrapkit>=0.6,<0.7`).
+
 ## [0.4.1] - 2026-12-14
 
 ### Security
