@@ -19,7 +19,6 @@ from eurostat_client import (
     Eurostat,
 )
 from eurostat_client import cli as es_cli
-from eurostat_client import client as es_client
 from fakes import (
     COMEXT_PAYLOAD,
     PAYLOAD,
@@ -28,6 +27,7 @@ from fakes import (
     FakeSession,
     make_cli,
     make_client,
+    serve_cli,
 )
 
 
@@ -145,7 +145,7 @@ def test_cli_log_level_flag(
 ) -> None:
     """--log-level works before or after the subcommand, never as a filter."""
     session = FakeSession()
-    monkeypatch.setattr(es_client, "build_session", lambda: session)
+    serve_cli(monkeypatch, lambda: session)
     out = fire.Fire(es_cli._Cli, command=command)
     assert "geo (Geo)" in out
     assert logging.getLogger("eurostat_client").level == logging.INFO
@@ -160,7 +160,7 @@ def test_main_writes_traceback_to_log_file(
     """On an expected error the log file keeps the full traceback."""
     log_file = tmp_path / "eurostat.log"
     session = FakeSession(status=404)
-    monkeypatch.setattr(es_client, "build_session", lambda: session)
+    serve_cli(monkeypatch, lambda: session)
     monkeypatch.setattr(
         sys, "argv", ["eurostat-client", "--log-file", str(log_file), "raw", "nope"]
     )
@@ -219,7 +219,7 @@ def test_cli_comext_flag(
 ) -> None:
     """A bare ``--comext`` before or after the command switches the endpoint."""
     session = FakeSession(COMEXT_PAYLOAD)
-    monkeypatch.setattr(es_client, "build_session", lambda: session)
+    serve_cli(monkeypatch, lambda: session)
     monkeypatch.setattr(sys, "argv", ["eurostat-client", *argv])
     es_cli.main()
     assert "partner (partner): 3 categories" in capsys.readouterr().out
@@ -238,7 +238,7 @@ def test_cli_logs_missing_codes(
     """On the command line the warning is a log line on stderr and in the file."""
     log_file = tmp_path / "run.log"
     session = FakeSession(COMEXT_PAYLOAD)
-    monkeypatch.setattr(es_client, "build_session", lambda: session)
+    serve_cli(monkeypatch, lambda: session)
     argv = ["--comext", "--log-file", str(log_file), "data", "DS-045409"]
     argv += ["--partner", "[AE,EXT_EU27_2020]", "--labels=False"]
     monkeypatch.setattr(sys, "argv", ["eurostat-client", *argv])
@@ -255,7 +255,7 @@ def test_cli_missing_codes_as_error(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Under ``-W error`` (here pytest's own filter) it is a one-line error."""
-    monkeypatch.setattr(es_client, "build_session", FakeSession)
+    serve_cli(monkeypatch, FakeSession)
     monkeypatch.setattr(sys, "argv", ["eurostat-client", "raw", "x", "--geo", "ZZ"])
     with pytest.raises(SystemExit) as info:
         es_cli.main()
