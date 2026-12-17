@@ -53,9 +53,9 @@ import time  # Times each request for the debug log and paces polls.
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, overload
 
-import httpx  # Async HTTP client backing :class:`AsyncEurostat`.
 import requests
 from wrapkit import http
+from wrapkit.client import AsyncBaseClient, BaseClient
 from wrapkit.io import write_frame
 from wrapkit.log import package_logger
 
@@ -76,8 +76,10 @@ from eurostat_client.jsonstat import (
 from eurostat_client.missing_codes import _CODE_LISTS, _warn_missing
 
 if TYPE_CHECKING:
+    import logging
     from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 
+    import httpx  # The async client is built on ``httpx`` (through wrapkit).
     import pandas as pd
     import polars as pl
 
@@ -98,8 +100,11 @@ COMEXT_BASE = (
 _log = package_logger("eurostat_client")
 
 
-# The User-Agent both clients send.
+# The User-Agent both clients send (unless a caller's session sets its own).
 _USER_AGENT = "eurostat-client/1.0 (+public-data)"
+
+# The default per-request timeout in seconds.
+_TIMEOUT = 90
 
 # Eurostat publishes no request rate for the dissemination API. Its fair-use
 # rules for big extractions (concurrent requests, requests per period, extraction
@@ -144,8 +149,9 @@ def build_session(
     Build a ``requests`` session with the client's User-Agent.
 
     The session does not retry by itself: :class:`Eurostat` retries each
-    request with ``wrapkit``'s :func:`~wrapkit.http.get_with_retries`, so every
-    attempt waits on the rate limit and a server's ``Retry-After`` is honoured.
+    request through wrapkit's :class:`~wrapkit.client.BaseClient`, so every
+    attempt waits on the rate limit and a server's ``Retry-After`` is
+    honoured. Pass it as ``session`` to send another ``user_agent``.
 
     Args:
         user_agent (str): The ``User-Agent`` header sent with every request.
@@ -232,7 +238,109 @@ def _pending_message(dataset: str, label: str, timeout: float) -> str:
     )
 
 
-class Eurostat:
+class _EurostatBase:
+    """
+    The settings and hooks both clients share.
+
+    The class attributes are the settings wrapkit's
+    :class:`~wrapkit.client.BaseClient` and
+    :class:`~wrapkit.client.AsyncBaseClient` read: the data endpoint, the
+    timeout, :data:`RATE_LIMIT` under the ``ec.europa.eu`` throttle key (one
+    budget for every client, sync and async), the retry policy and the
+    package logger. The API needs no key. The hooks keep the client's own
+    behaviour: the request log line shows the query as a dict (``_announce``),
+    every answer is left to ``dataset_json`` (``_check``), which polls an
+    extraction Eurostat treats asynchronously and then raises the HTTP
+    library's error for an error status, and ``repr`` names the endpoint and
+    the language (``_repr_fields``).
+    """
+
+    distribution: ClassVar[str] = "eurostat-client"
+    project_url: ClassVar[str] = "https://github.com/hmorao95/eurostat-client"
+    default_base_url: ClassVar[str] = BASE
+    default_timeout: ClassVar[float] = _TIMEOUT
+    rate_limit: ClassVar[http.RateLimit | None] = RATE_LIMIT
+    throttle_key: ClassVar[str | None] = _THROTTLE_KEY
+    retry_policy: ClassVar[http.RetryPolicy] = _RETRY_POLICY
+    logger: ClassVar[logging.Logger] = _log
+    # Answers are read with the encoding requests or httpx choose, as before.
+    response_encoding: ClassVar[str | None] = None
+    # A caller's session that sets its own User-Agent keeps it, as before.
+    force_user_agent: ClassVar[bool] = False
+
+    # Set by the client classes and wrapkit's base classes.
+    base_url: str
+    lang: str
+    timeout: float
+
+    @property
+    def base(self) -> str:
+        """
+        The data endpoint every request goes to, without trailing slash.
+
+        Returns:
+            str: wrapkit's ``base_url``, under the name the client has always
+            used; assigning it redirects later requests.
+        """
+        return self.base_url
+
+    @base.setter
+    def base(self, value: str) -> None:
+        """
+        Point later requests at another endpoint.
+
+        Args:
+            value (str): The new data endpoint.
+        """
+        self.base_url = value
+
+    def _announce(
+        self,
+        method: str,
+        label: str,
+        pairs: list[tuple[str, Any]],
+        body: object = None,
+    ) -> None:
+        """
+        Log a request at DEBUG: method, dataset and the query as a dict.
+
+        The API needs no key, so the full query is safe to log.
+
+        Args:
+            method (str): The HTTP method.
+            label (str): The dataset code.
+            pairs (list[tuple[str, Any]]): The query parameters.
+            body (object): The request body (none: every request is a GET).
+        """
+        del body
+        self.logger.debug("%s %s %s", method, label, dict(pairs))
+
+    def _check(self, resp: requests.Response | httpx.Response, label: str) -> None:  # ruff: ignore[no-self-use] - a wrapkit hook
+        """
+        Accept every answer: ``dataset_json`` reads it.
+
+        An extraction Eurostat treats asynchronously may come with any status,
+        so ``dataset_json`` first polls it, then raises the HTTP library's
+        error (``requests.HTTPError`` or ``httpx.HTTPStatusError``) for an
+        error status.
+
+        Args:
+            resp (requests.Response | httpx.Response): The answer.
+            label (str): The dataset code.
+        """
+        del resp, label
+
+    def _repr_fields(self) -> dict[str, object]:
+        """
+        Return what ``repr`` shows: the endpoint, the language and the timeout.
+
+        Returns:
+            dict[str, object]: ``base``, ``lang`` and ``timeout``.
+        """
+        return {"base": self.base, "lang": self.lang, "timeout": self.timeout}
+
+
+class Eurostat(_EurostatBase, BaseClient):
     """
     Wrapper over the Eurostat dissemination API (JSON-stat).
 
@@ -240,13 +348,15 @@ class Eurostat:
     :meth:`dataset_json`, which adds ``format=JSON`` and the client language.
     Each attempt (retries and polls included) waits on a throttle that keeps
     to :data:`RATE_LIMIT`, shared with every other client in the process.
+    The session, the User-Agent, the throttle and the retries come from
+    wrapkit's :class:`~wrapkit.client.BaseClient`; use the client as a
+    context manager, or call :meth:`close`, to close a session it created.
 
     Attributes:
         base (str): The dissemination API data endpoint, without trailing slash.
         session (requests.Session): The HTTP session used for every request.
         timeout (int): The per-request timeout in seconds.
         lang (str): The label language (``en``, ``fr`` or ``de``).
-        throttle (wrapkit.http.Throttle): Spaces the requests.
         async_poll_interval (float): Seconds between two polls of an extraction
             Eurostat treats asynchronously.
         async_timeout (float): Most seconds to spend waiting between polls
@@ -261,7 +371,7 @@ class Eurostat:
         self,
         base: str = BASE,
         session: requests.Session | None = None,
-        timeout: int = 90,
+        timeout: int = _TIMEOUT,
         lang: str = "en",
         *,
         requests_per_second: float | None = None,
@@ -273,8 +383,10 @@ class Eurostat:
 
         Args:
             base (str): The data endpoint URL; a trailing slash is stripped.
-            session (requests.Session | None): A session to reuse; by default one
-                is built with :func:`build_session`.
+            session (requests.Session | None): A session to reuse (never closed
+                by the client); a User-Agent it sets is kept. By default the
+                client makes (and closes) its own, which sends
+                :func:`build_session`'s User-Agent.
             timeout (int): The per-request timeout in seconds.
             lang (str): The label language sent as the ``lang`` parameter.
             requests_per_second (float | None): A slower rate than
@@ -292,15 +404,27 @@ class Eurostat:
             ValueError: If the polling settings are not positive.
         """  # ruff: ignore[docstring-extraneous-exception] - raised by wrapkit.http.Throttle and _check_poll_args
         _check_poll_args(async_poll_interval, async_timeout)
-        self.base = base.rstrip("/")
-        self.session = session or build_session()
-        self.timeout = timeout
         self.lang = lang
-        self.throttle = http.Throttle(
-            requests_per_second, _log, limit=RATE_LIMIT, key=_THROTTLE_KEY
+        super().__init__(
+            base_url=base.rstrip("/"),
+            session=session,
+            timeout=timeout,
+            requests_per_second=requests_per_second,
         )
+        self.user_agent = _USER_AGENT
         self.async_poll_interval = async_poll_interval
         self.async_timeout = async_timeout
+
+    @property
+    def throttle(self) -> http.Throttle:
+        """
+        The throttle every attempt waits on.
+
+        Returns:
+            wrapkit.http.Throttle: The throttle, shared by key with every
+            client of the host.
+        """
+        return self._throttle
 
     @classmethod
     def comext(cls, **kwargs: Any) -> Self:
@@ -351,20 +475,10 @@ class Eurostat:
         params = _query(self.lang, filters, extra)
         waited = 0.0  # seconds spent waiting to poll again
         while True:
-            # The API needs no key, so the full query is safe to log. The
-            # elapsed time includes any retry backoff and throttle wait.
-            _log.debug("GET %s %s", dataset, params)
+            # ``_send`` logs the request (``_announce``); the elapsed time
+            # includes any retry backoff and throttle wait.
             started = time.monotonic()
-            resp = http.get_with_retries(
-                self.session,
-                f"{self.base}/{dataset}",
-                policy=_RETRY_POLICY,
-                throttle=self.throttle,
-                logger=_log,
-                label=dataset,
-                params=params,
-                timeout=self.timeout,
-            )
+            resp = self._send("GET", dataset, params=params)
             _log.debug(
                 "HTTP %s for %s in %.2fs",
                 resp.status_code,
@@ -766,7 +880,7 @@ def _query(
 # --------------------------------------------------------------------------- #
 
 
-class AsyncEurostat:
+class AsyncEurostat(_EurostatBase, AsyncBaseClient):
     """
     Async counterpart of :class:`Eurostat`, backed by ``httpx.AsyncClient``.
 
@@ -782,7 +896,8 @@ class AsyncEurostat:
 
     The sync client has no disk cache, so neither has this one. The API needs
     no key, so there is nothing to redact from ``httpx``'s INFO request log
-    lines.
+    lines. The ``httpx`` client, the User-Agent, the throttle and the retries
+    come from wrapkit's :class:`~wrapkit.client.AsyncBaseClient`.
 
     Use it as an async context manager so the HTTP client is closed (or call
     :meth:`aclose`)::
@@ -800,7 +915,6 @@ class AsyncEurostat:
         timeout (float): The per-request timeout in seconds.
         lang (str): The label language (``en``, ``fr`` or ``de``).
         max_concurrency (int): The most requests in flight at once.
-        throttle (wrapkit.http.AsyncThrottle): Spaces the requests.
         async_poll_interval (float): Seconds between two polls of an extraction
             Eurostat treats asynchronously.
         async_timeout (float): Most seconds to spend waiting between polls
@@ -811,7 +925,7 @@ class AsyncEurostat:
         self,
         base: str = BASE,
         client: httpx.AsyncClient | None = None,
-        timeout: float = 90,
+        timeout: float = _TIMEOUT,
         lang: str = "en",
         *,
         max_concurrency: int = _DEFAULT_CONCURRENCY,
@@ -826,12 +940,13 @@ class AsyncEurostat:
         Args:
             base (str): The data endpoint URL; a trailing slash is stripped.
             client (httpx.AsyncClient | None): A client to reuse (never closed
-                by this object); by default one is created on first use and
-                closed by :meth:`aclose`.
+                by this object); a User-Agent it sets is kept. By default one
+                is created with the object and closed by :meth:`aclose`.
             timeout (float): The per-request timeout in seconds.
             lang (str): The label language sent as the ``lang`` parameter.
             max_concurrency (int): The most requests in flight at once.
-            user_agent (str): The ``User-Agent`` of a client created here.
+            user_agent (str): The ``User-Agent`` sent, unless ``client`` sets
+                its own.
             requests_per_second (float | None): As for :class:`Eurostat`: only
                 slower than :data:`RATE_LIMIT`; ``None`` means the limit.
             async_poll_interval (float): As for :class:`Eurostat`.
@@ -847,19 +962,17 @@ class AsyncEurostat:
             msg = f"max_concurrency must be at least 1, got {max_concurrency}."
             raise ValueError(msg)
         _check_poll_args(async_poll_interval, async_timeout)
-        self.throttle = http.AsyncThrottle(
-            requests_per_second, _log, limit=RATE_LIMIT, key=_THROTTLE_KEY
+        self.lang = lang
+        super().__init__(
+            base_url=base.rstrip("/"),
+            session=client,
+            timeout=timeout,
+            requests_per_second=requests_per_second,
         )
+        self.user_agent = user_agent
         self.async_poll_interval = async_poll_interval
         self.async_timeout = async_timeout
-        self.base = base.rstrip("/")
-        self.timeout = timeout
-        self.lang = lang
         self.max_concurrency = max_concurrency
-        self._user_agent = user_agent
-        # A caller-supplied client is never closed by us; a lazily created one is.
-        self._client = client
-        self._owns_client = client is None
         self._semaphore = asyncio.Semaphore(max_concurrency)
 
     @classmethod
@@ -875,36 +988,16 @@ class AsyncEurostat:
         """
         return cls(base=COMEXT_BASE, **kwargs)
 
-    async def __aenter__(self) -> AsyncEurostat:  # ruff: ignore[non-self-return-type] - concrete class is fine
+    @property
+    def throttle(self) -> http.AsyncThrottle:
         """
-        Enter the async context.
+        The throttle every attempt waits on.
 
         Returns:
-            AsyncEurostat: This client, unchanged.
+            wrapkit.http.AsyncThrottle: The throttle, shared by key with every
+            client of the host, the sync ones included.
         """
-        return self
-
-    async def __aexit__(self, *_exc: object) -> None:
-        """Close the owned HTTP client when leaving the context."""
-        await self.aclose()
-
-    async def aclose(self) -> None:
-        """Close the underlying HTTP client if this instance created it."""
-        if self._owns_client and self._client is not None:
-            await self._client.aclose()
-            self._client = None
-
-    def _http(self) -> httpx.AsyncClient:
-        """
-        Return the HTTP client, creating (and owning) one on first use.
-
-        Returns:
-            httpx.AsyncClient: The client every request goes through.
-        """
-        if self._client is None:
-            self._client = httpx.AsyncClient(headers={"User-Agent": self._user_agent})
-            self._owns_client = True
-        return self._client
+        return self._throttle
 
     async def dataset_json(
         self, dataset: str, filters: dict[str, Any] | None = None, **extra: Any
@@ -930,18 +1023,8 @@ class AsyncEurostat:
             # The slot is held for one fetch (with its retries), not while
             # waiting to poll again.
             async with self._semaphore:
-                _log.debug("GET %s %s", dataset, params)
                 started = time.monotonic()
-                resp = await http.aget_with_retries(
-                    self._http(),
-                    f"{self.base}/{dataset}",
-                    policy=_RETRY_POLICY,
-                    throttle=self.throttle,
-                    logger=_log,
-                    label=dataset,
-                    params=params,
-                    timeout=self.timeout,
-                )
+                resp = await self._send("GET", dataset, params=params)
                 _log.debug(
                     "HTTP %s for %s in %.2fs",
                     resp.status_code,

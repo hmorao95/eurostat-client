@@ -209,16 +209,16 @@ def test_async_to_dataframes_polars() -> None:
 
 
 def test_async_client_lifecycle() -> None:
-    """An owned client is created lazily and closed; a caller's is left open."""
+    """An owned client is created with the object and closed; a caller's is left open."""
 
     async def run() -> tuple[httpx.AsyncClient, httpx.AsyncClient]:
         """Open and close an owned and a caller-supplied client."""
         owned = AsyncEurostat()
-        client = owned._http()
-        assert owned._http() is client
-        assert client.headers["User-Agent"] == es_client._USER_AGENT
+        client = owned.session
+        assert owned.session is client
+        assert owned.user_agent == es_client._USER_AGENT
         await owned.aclose()
-        assert owned._client is None
+        assert client.is_closed
         await owned.aclose()  # closing twice is harmless
         mine = mock_client()
         async with AsyncEurostat(client=mine):
@@ -228,6 +228,100 @@ def test_async_client_lifecycle() -> None:
     owned_client, caller_client = asyncio.run(run())
     assert owned_client.is_closed
     assert not caller_client.is_closed
+
+
+class _HeaderSession(SequenceSession):
+    """A fake session that also records the headers of each request."""
+
+    def __init__(self) -> None:
+        """Serve the default payload; start an empty header log."""
+        super().__init__([(200, PAYLOAD, {})])
+        self.sent: list[object] = []
+
+    def get(self, url: str | bytes, **kwargs: Any) -> requests.Response:
+        """Record the request's headers, then serve the payload."""
+        self.sent.append(kwargs.get("headers"))
+        return super().get(url, **kwargs)
+
+
+def test_user_agent_on_a_callers_session() -> None:
+    """A caller's User-Agent is kept; requests' own is replaced by the package's."""
+    stock = _HeaderSession()
+    Eurostat(session=stock).dataset_json("x")
+    custom = _HeaderSession()
+    custom.headers["User-Agent"] = "someone-else/1.0"
+    Eurostat(session=custom).dataset_json("x")
+    built = _HeaderSession()
+    built.headers.update(build_session("mine/2.0").headers)
+    Eurostat(session=built).dataset_json("x")
+    assert stock.sent == [{"User-Agent": es_client._USER_AGENT}]
+    assert custom.sent == [None]
+    assert built.sent == [None]
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"User-Agent": "someone-else/1.0"}, "someone-else/1.0"),
+        ({}, es_client._USER_AGENT),
+    ],
+)
+def test_async_user_agent_on_a_callers_client(
+    headers: dict[str, str], expected: str
+) -> None:
+    """A caller's client keeps its User-Agent; httpx's own is replaced."""
+    calls: list[httpx.Request] = []
+    client = mock_client(calls=calls)
+    client.headers.update(headers)
+
+    async def run() -> None:
+        """Fetch once through the caller's client."""
+        async with AsyncEurostat(client=client) as aes:
+            await aes.dataset_json("x")
+        await client.aclose()
+
+    asyncio.run(run())
+    assert calls[0].headers["User-Agent"] == expected
+
+
+def test_async_user_agent_argument() -> None:
+    """``user_agent`` is sent by the client the object creates."""
+    aes = AsyncEurostat(user_agent="custom-agent/3.0")
+    assert aes.user_agent == "custom-agent/3.0"
+    asyncio.run(aes.aclose())
+
+
+def test_repr() -> None:
+    """The repr names the endpoint, the language and the timeout."""
+    assert repr(Eurostat(lang="fr", timeout=5)) == (
+        f"Eurostat(base={BASE!r}, lang='fr', timeout=5)"
+    )
+    aes = AsyncEurostat.comext()
+    assert repr(aes) == f"AsyncEurostat(base={COMEXT_BASE!r}, lang='en', timeout=90)"
+    asyncio.run(aes.aclose())
+
+
+def test_base_can_be_reassigned() -> None:
+    """Assigning ``base`` sends later requests to the new endpoint."""
+    es, session = make_client()
+    es.base = COMEXT_BASE
+    es.dataset_json("x")
+    assert es.base == es.base_url == COMEXT_BASE
+    assert session.calls[0][0] == f"{COMEXT_BASE}/x"
+
+
+def test_own_session_is_closed() -> None:
+    """A session the client made is closed with it; a caller's is not."""
+    with Eurostat() as es:
+        closed: list[bool] = []
+        es.session.close = lambda: closed.append(True)  # type: ignore[method-assign]
+    assert closed == [True]
+    session = SequenceSession([(200, PAYLOAD, {})])
+    session_closed: list[bool] = []
+    session.close = lambda: session_closed.append(True)  # type: ignore[method-assign]
+    with Eurostat(session=session):
+        pass
+    assert session_closed == []
 
 
 def test_async_rejects_bad_concurrency() -> None:

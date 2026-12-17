@@ -9,7 +9,7 @@ Eurostat's layout.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 import requests
@@ -19,6 +19,11 @@ from eurostat_client import (
     Eurostat,
 )
 from eurostat_client import cli as es_cli
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import pytest
 
 # A tiny synthetic JSON-stat payload: 2 geos x 2 years, two observations.
 #   flat 0 -> (DE, 2020) = 10 ;  flat 3 -> (FR, 2021) = 40
@@ -113,6 +118,29 @@ def make_client(
     """Return a client wired to a fake session, and the session."""
     session = FakeSession(payload, status)
     return Eurostat(base=BASE + "/", session=session, timeout=5, lang="fr"), session
+
+
+def serve_cli(
+    monkeypatch: pytest.MonkeyPatch, session: Callable[[], requests.Session]
+) -> None:
+    """
+    Make the clients the CLI builds send through a fake session.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Replaces ``Eurostat`` in the CLI.
+        session (Callable[[], requests.Session]): Returns the session each
+            new client uses.
+    """
+
+    class _Faked(Eurostat):
+        """``Eurostat`` with a fake session unless one is given."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            """Build the client on ``session()``."""
+            kwargs.setdefault("session", session())
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(es_cli, "Eurostat", _Faked)
 
 
 def make_cli() -> tuple[es_cli._Cli, FakeSession]:

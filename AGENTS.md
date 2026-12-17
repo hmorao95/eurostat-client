@@ -34,8 +34,10 @@ Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
 pinned by git tag in `pyproject.toml`: the package logger, CLI logging
 (`_configure_logging` still validates the level itself, so a numeric
 `--log-level` gets the same message), the `main()` runner, polars conversion,
-Parquet writing, and the HTTP layer (`RateLimit`, `Throttle`/`AsyncThrottle`,
-`get_with_retries`/`aget_with_retries`). Fix shared bugs there, release a tag,
+Parquet writing, and the HTTP layer: `Eurostat` and `AsyncEurostat` derive
+from `wrapkit.client.BaseClient` and `AsyncBaseClient`, which own the session
+(or httpx client), the User-Agent, the timeout, the throttle and the retries.
+Fix shared bugs there, release a tag,
 then bump the pin here. These stay here because wrapkit's versions behave
 differently: the tidy reshaping (`_to_tidy` sorts by dimensions, then `unit`,
 then date); Eurostat time-code parsing (`_period_start`: semesters, ISO weeks,
@@ -110,13 +112,21 @@ versions in `uv.lock` if it moved them past those.
 - **Exceptions**: assign the message to a `msg` variable, then `raise` (ruff
   `EM`). User-facing messages are fine.
 - **HTTP**: every request goes through `Eurostat.dataset_json`, the single choke
-  point, via wrapkit's `get_with_retries` (`_RETRY_POLICY`) on a session from
-  `build_session()` (User-Agent only, no urllib3 retries, so every attempt
-  waits on the throttle). The async client's choke point is
-  `AsyncEurostat.dataset_json` (httpx, `aget_with_retries`, a semaphore for
-  `max_concurrency`, default 1). Both throttles are built with
-  `limit=RATE_LIMIT, key="ec.europa.eu"`, so they share one budget; never add
-  a request path that bypasses them. An `ASYNCHRONOUS_RESPONSE` warning is
+  point, which calls wrapkit's `BaseClient._send` (retries from
+  `_RETRY_POLICY`; the session has no urllib3 retries, so every attempt waits
+  on the throttle). The async client's choke point is
+  `AsyncEurostat.dataset_json` (`AsyncBaseClient._send` over httpx, a
+  semaphore for `max_concurrency`, default 1). The settings both share are
+  class attributes of `_EurostatBase` (`rate_limit = RATE_LIMIT`,
+  `throttle_key = "ec.europa.eu"`, so one budget; `response_encoding = None`;
+  `force_user_agent = False`, so a caller's session keeps its own
+  User-Agent), and its hooks keep the client's behaviour: `_announce` logs
+  `GET <dataset> <query dict>`, `_check` accepts every answer so that
+  `dataset_json` polls a pending extraction before `raise_for_status`, and
+  `_repr_fields` names `base`, `lang` and `timeout`. `base` and `throttle`
+  are properties over wrapkit's `base_url` and throttle. Each `__init__` sets
+  `user_agent` (`_USER_AGENT`, or the async `user_agent` argument). Never add
+  a request path that bypasses `_send`. An `ASYNCHRONOUS_RESPONSE` warning is
   polled (`async_poll_interval`, `async_timeout`) and then raises
   `ExtractionPendingError`. Tests stub `session.get` (sync) or use
   `httpx.MockTransport` (async); never hit the network in tests. An autouse
@@ -132,7 +142,9 @@ versions in `uv.lock` if it moved them past those.
 ## Tests
 
 - Never hit the network. Stub `session.get` with the fake session in
-  `tests/fakes.py` (`FakeSession`, `make_client`).
+  `tests/fakes.py` (`FakeSession`, `make_client`); CLI tests that build their
+  own client use `serve_cli`. `conftest.py` loads `wrapkit.testing` for a
+  fresh throttle history (`wrapkit_fresh_throttles`).
 - A test that needs the real API must be marked `@pytest.mark.live`; those are
   deselected by default (`uv run pytest -m live` runs them).
 - CLI tests drive fire directly: `fire.Fire(es_cli._Cli, command=[...])`.

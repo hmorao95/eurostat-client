@@ -240,9 +240,10 @@ raises {py:class}`~eurostat_client.ExtractionPendingError` once it has waited `a
 prepared data. Filtering the request keeps it small enough to be answered at
 once.
 
-The limit is {py:data}`eurostat_client.RATE_LIMIT`. The `requests` session
-from {py:func}`~eurostat_client.build_session` only sets the User-Agent; the
-retries are `wrapkit`'s, so each attempt waits on the throttle.
+The limit is {py:data}`eurostat_client.RATE_LIMIT`. The retries are
+`wrapkit`'s, so each attempt waits on the throttle. A `requests` session from
+{py:func}`~eurostat_client.build_session` only sets the User-Agent; pass one as
+`session` to send another User-Agent.
 
 ## Logging
 

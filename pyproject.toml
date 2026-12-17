@@ -98,8 +98,10 @@ only-include = ["src", "README.md", "LICENSE", "CHANGELOG.md", "CITATION.cff", "
 # pyarrow is never imported here: pandas loads it as the Parquet engine (and
 # polars for from_pandas), so it is declared but unused from deptry's view. The
 # polars extra is imported by wrapkit's as_polars, not by this package (fire and
-# colorlog also come with wrapkit).
-DEP002 = ["pyarrow", "polars"]
+# colorlog also come with wrapkit). httpx backs AsyncEurostat, which takes an
+# httpx.AsyncClient, but wrapkit's AsyncBaseClient makes the calls, so this
+# package names it only in annotations.
+DEP002 = ["pyarrow", "polars", "httpx"]
 
 # --------------------------------------------------------------------------- #
 # codespell

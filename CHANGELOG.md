@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- `Eurostat` and `AsyncEurostat` are built on wrapkit's `BaseClient` and
+  `AsyncBaseClient` (`wrapkit.client`, wrapkit 0.7), which now provide the
+  session handling, the User-Agent, the timeout, the throttle (still
+  `RATE_LIMIT`, one budget for both clients) and the retries. The
+  constructors, methods, return values, exceptions, log lines and the CLI are
+  unchanged. Small differences:
+  - `repr()` shows the endpoint, the language and the timeout, for example
+    `Eurostat(base='https://...', lang='en', timeout=90)`;
+  - a transport error is re-raised as the same `requests` or `httpx` type,
+    without the original error chained as its cause;
+  - the User-Agent is sent with each request instead of being set on the
+    session the client makes (whose `headers` now hold requests' default); a
+    `session` (or async `client`) passed in that sets its own User-Agent,
+    such as one from `build_session()`, keeps it, but one that does not now
+    sends `eurostat-client/1.0 (+public-data)` (or the async `user_agent`)
+    instead of `python-requests/...` or `python-httpx/...`;
+  - `Eurostat` can be used as a context manager and has `close()`, which
+    closes a session it created; `session` and `throttle` are now read-only
+    properties (`base` can still be assigned), and both clients gain
+    `user_agent`, `retries` and `base_url` attributes (`AsyncEurostat` also a
+    `session` property);
+  - `AsyncEurostat` creates its `httpx.AsyncClient` (which follows redirects)
+    with the object instead of on first use, and once closed by `aclose()` or
+    `async with` the object cannot send again (it used to open a new client);
+  - `Eurostat(base="")` falls back to `BASE` instead of requesting
+    `/<dataset>`.
 - Require wrapkit 0.7 (`wrapkit>=0.7,<0.8`).
 - Require wrapkit 0.6 (`wrapkit>=0.6,<0.7`).
 
