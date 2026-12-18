@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- Require wrapkit 0.9 (`wrapkit>=0.9,<0.10`).
 - Require wrapkit 0.8 (`wrapkit>=0.8,<0.9`).
 - `Eurostat` and `AsyncEurostat` are built on wrapkit's `BaseClient` and
   `AsyncBaseClient` (`wrapkit.client`, wrapkit 0.7), which now provide the
