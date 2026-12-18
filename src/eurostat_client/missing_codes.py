@@ -1,22 +1,25 @@
 """
-Find requested codes that have no observation; no HTTP.
+This module finds requested codes that have no observation; no HTTP.
 
 When a filter asks for a code the response does not contain (not a code of the
 dataset, or no data for the request), the clients issue a
 :class:`~eurostat_client.exceptions.MissingCodesWarning` naming those codes.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import warnings  # Reports requested codes that have no observation.
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+import warnings  # For warning about codes with no observation
+from pathlib import Path  # For the package directory warnings skip
+from typing import TYPE_CHECKING, Any  # For type hints
 
-from eurostat_client.exceptions import MissingCodesWarning
-from eurostat_client.jsonstat import _strides, _value_items
+from eurostat_client.exceptions import MissingCodesWarning  # For the warning it issues
+from eurostat_client.jsonstat import (
+    _strides,  # For the cube strides
+    _value_items,  # For the observed values
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping  # For the parameter mapping type
 
 # The package's own directory: a MissingCodesWarning skips the frames in it, so
 # it points at the caller's line however deep the call chain is.
@@ -38,7 +41,7 @@ def _requested_codes(
     ids: list[str], params: Mapping[str, Any]
 ) -> dict[int, dict[str, str]]:
     """
-    Collect the filter codes sent for each of a payload's dimensions.
+    This function collects the filter codes sent for each of a payload's dimensions.
 
     A query parameter is a filter when it is named after a dimension (compared
     case-insensitively, as the API does); ``format``, ``lang``,
@@ -69,7 +72,7 @@ def _unobserved(
     payload: dict[str, Any], wanted: dict[int, dict[str, str]]
 ) -> dict[int, set[str]]:
     """
-    Find which requested codes the payload lists but has no value for.
+    This function finds which requested codes the payload lists but has no value for.
 
     Scans the values once, ticking off the category positions of the requested
     codes, and stops as soon as every one has a value, so a request whose
@@ -107,7 +110,7 @@ def _missing_codes(
     payload: dict[str, Any], params: Mapping[str, Any]
 ) -> dict[str, list[str]]:
     """
-    Return the requested codes that have no observation in a payload.
+    This function returns the requested codes that have no observation in a payload.
 
     A code is missing when the dimension's categories do not list it (the
     dissemination API drops codes it does not know) or list it without any
@@ -144,7 +147,7 @@ def _missing_message(
     dataset: str, missing: dict[str, list[str]], *, empty: bool
 ) -> str:
     """
-    Build the text of a :class:`MissingCodesWarning`.
+    This function builds the text of a :class:`MissingCodesWarning`.
 
     Args:
         dataset (str): The dataset code.
@@ -179,7 +182,7 @@ def _warn_missing(
     dataset: str, payload: dict[str, Any], params: Mapping[str, Any]
 ) -> None:
     """
-    Issue a :class:`MissingCodesWarning` if requested codes have no data.
+    This function issues a :class:`MissingCodesWarning` if requested codes have no data.
 
     The warning skips this package's frames, so it points at the caller's line.
 

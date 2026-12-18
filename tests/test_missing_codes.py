@@ -1,30 +1,30 @@
-"""Tests for :mod:`eurostat_client.missing_codes`: the MissingCodesWarning."""
+"""This module tests :mod:`eurostat_client.missing_codes`: the MissingCodesWarning."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import asyncio
-import warnings
-from typing import Any
+import asyncio  # For running the async client
+import warnings  # For turning the warning into an error
+from typing import Any  # For type hints
 
-import pytest
+import pytest  # For warns and raises
 
 from eurostat_client import (
-    AsyncEurostat,
-    MissingCodesWarning,
-    missing_codes,
+    AsyncEurostat,  # For the async client
+    MissingCodesWarning,  # For the expected warning
+    missing_codes,  # For the missing-codes helpers
 )
 from fakes import (
-    COMEXT_FILTERS,
-    COMEXT_PAYLOAD,
-    PAYLOAD,
-    comext_client,
-    make_client,
-    mock_client,
+    COMEXT_FILTERS,  # For the Comext filters
+    COMEXT_PAYLOAD,  # For the Comext answer
+    PAYLOAD,  # For the dataset answer
+    comext_client,  # For a Comext client on the fake API
+    make_client,  # For a client on the fake API
+    mock_client,  # For an async client on a mock transport
 )
 
 
 def test_missing_code_listed_without_values_warns() -> None:
-    """A code Comext lists but has no value for is named; other rows are kept."""
+    """This function checks that a code Comext lists but has no value for is named; other rows are kept."""
     es, _ = comext_client()
     filters = {**COMEXT_FILTERS, "partner": ["AE", "QA", "EXT_EU27_2020"]}
     with pytest.warns(MissingCodesWarning) as record:
@@ -42,7 +42,7 @@ def test_missing_code_listed_without_values_warns() -> None:
 
 
 def test_missing_code_dropped_from_categories_warns() -> None:
-    """A code the dissemination API drops from the categories is named too."""
+    """This function checks that a code the dissemination API drops from the categories is named too."""
     es, _ = make_client()
     with pytest.warns(MissingCodesWarning, match=r"for geo ZZ, XX; time 2030\."):
         rows = es.data(
@@ -52,7 +52,7 @@ def test_missing_code_dropped_from_categories_warns() -> None:
 
 
 def test_missing_codes_empty_result() -> None:
-    """When nothing matches, the warning says so and lists every code sent."""
+    """This function checks that when nothing matches, the warning says so and lists every code sent."""
     payload = {
         **COMEXT_PAYLOAD,
         "dimension": {
@@ -75,7 +75,7 @@ def test_missing_codes_empty_result() -> None:
 
 
 def test_missing_codes_ignores_case_numbers_and_other_params() -> None:
-    """Codes and dimension names match case-insensitively; numbers are codes."""
+    """This function checks that codes and dimension names match case-insensitively; numbers are codes."""
     es, _ = make_client()
     es.data("x", {"GEO": ["de", "fr"]}, sinceTimePeriod="2030", lang="de")
     comext, _ = comext_client()
@@ -83,7 +83,7 @@ def test_missing_codes_ignores_case_numbers_and_other_params() -> None:
 
 
 def test_missing_codes_list_values_with_nulls() -> None:
-    """A list-valued payload counts only non-null cells as observations."""
+    """This function checks that a list-valued payload counts only non-null cells as observations."""
     es, session = make_client({**PAYLOAD, "value": [1, None, None, 4], "status": None})
     es.data("x", {"geo": ["DE", "FR"]})
     session.payload = {**PAYLOAD, "value": [1, 2, None, None], "status": None}
@@ -92,14 +92,14 @@ def test_missing_codes_list_values_with_nulls() -> None:
 
 
 def test_missing_codes_message_is_capped() -> None:
-    """A long list of codes is cut after ten, with a count of the rest."""
+    """This function checks that a long list of codes is cut after ten, with a count of the rest."""
     codes = [f"Z{i:02d}" for i in range(13)]
     message = missing_codes._missing_message("x", {"geo": codes}, empty=False)
     assert "geo Z00, Z01, Z02, Z03, Z04, Z05, Z06, Z07, Z08, Z09 and 3 more." in message
 
 
 def test_missing_codes_can_be_an_error() -> None:
-    """The usual warnings filter turns the warning into an exception."""
+    """This function checks that the usual warnings filter turns the warning into an exception."""
     es, _ = make_client()
     with warnings.catch_warnings():
         warnings.simplefilter("error", MissingCodesWarning)
@@ -110,10 +110,10 @@ def test_missing_codes_can_be_an_error() -> None:
 
 
 def test_missing_codes_async_warns() -> None:
-    """The async client checks the codes the same way."""
+    """This function checks that the async client checks the codes the same way."""
 
     async def run() -> list[dict[str, Any]]:
-        """Fetch rows with one code that has no data."""
+        """This function fetches rows with one code that has no data."""
         async with AsyncEurostat(client=mock_client()) as aes:
             return await aes.data("x", {"geo": ["DE", "ZZ"]})
 

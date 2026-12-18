@@ -1,5 +1,5 @@
 """
-Unpack Eurostat's JSON-stat payloads into rows and frames; no HTTP.
+This module unpacks Eurostat's JSON-stat payloads into rows and frames; no HTTP.
 
 JSON-stat packs observations as a single flattened array indexed row-major
 over the dimensions in ``id``/``size``. These helpers unravel that index back
@@ -7,19 +7,19 @@ into each dimension's category, describe the dimensions, parse Eurostat time
 codes and build the wide-label, tidy and polars frames.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import re  # Parses Eurostat time codes and snake-cases dimension ids.
-from collections.abc import Mapping
-from datetime import datetime
-from math import prod
-from typing import TYPE_CHECKING, Any
+import re  # For parsing time codes and snake-casing dimension ids
+from collections.abc import Mapping  # For checking the shape of a multi-dataset answer
+from datetime import datetime  # For the period start dates
+from math import prod  # For the strides of the value cube
+from typing import TYPE_CHECKING, Any  # For type hints
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Iterator  # For argument and iterator types
 
-    import pandas as pd
-    import polars as pl
+    import pandas as pd  # For the DataFrame and Series types
+    import polars as pl  # For the polars return type
 
 
 # Columns of the default (wide-label) frame that hold a measurement rather than
@@ -45,7 +45,7 @@ _PERIOD_RE = re.compile(
 
 def _dimensions(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """
-    Describe a JSON-stat payload's dimensions, in order.
+    This function describes a JSON-stat payload's dimensions, in order.
 
     Args:
         payload (dict[str, Any]): The JSON-stat payload.
@@ -73,7 +73,7 @@ def _dataset_items(
     datasets: Mapping[str, dict[str, Any] | None] | Iterable[str],
 ) -> list[tuple[str, dict[str, Any] | None]]:
     """
-    Normalise a multi-dataset request into ``(code, filters)`` pairs.
+    This function normalises a multi-dataset request into ``(code, filters)`` pairs.
 
     Args:
         datasets (Mapping[str, dict[str, Any] | None] | Iterable[str]): Codes
@@ -94,7 +94,7 @@ def _dataset_items(
 
 def _time_dim(payload: dict[str, Any]) -> str:
     """
-    Return the id of a payload's time dimension.
+    This function returns the id of a payload's time dimension.
 
     JSON-stat names it in ``role.time``; Eurostat calls it ``time``, which is the
     fallback when the payload has no ``role`` block.
@@ -112,7 +112,7 @@ def _time_dim(payload: dict[str, Any]) -> str:
 
 def _snake(name: str) -> str:
     """
-    Turn a dimension id into a snake_case column name.
+    This function turns a dimension id into a snake_case column name.
 
     Eurostat ids are already lower snake case (``nace_r2``, ``s_adj``); this
     only guards against camel case and stray characters.
@@ -129,7 +129,7 @@ def _snake(name: str) -> str:
 
 def _period_start(code: object) -> datetime | None:
     """
-    Parse a Eurostat time code into the start of its period.
+    This function parses a Eurostat time code into the start of its period.
 
     Handles years (``2022``), semesters (``2022-S2``), quarters (``2022-Q3``),
     months (``2022-03``, ``2022M03``), ISO weeks (``2022-W05``, the Monday) and
@@ -166,7 +166,7 @@ def _to_tidy(
     rows: list[dict[str, Any]], dims: list[str], time_dim: str
 ) -> pd.DataFrame:
     """
-    Build the tidy frame (``date``, dimensions, ``value``, ``unit``).
+    This function builds the tidy frame (``date``, dimensions, ``value``, ``unit``).
 
     Shared by the sync and async clients. See :meth:`Eurostat.to_dataframe` for
     the shape.
@@ -183,7 +183,7 @@ def _to_tidy(
         ValueError: If a time code is not recognised: its ``date`` would be
             missing, and distinct periods would share one (NaT) key.
     """
-    import pandas as pd
+    import pandas as pd  # For the tidy frame, imported only when used
 
     dim_ids = [d for d in dims if d not in {time_dim, _UNIT_DIM}]
     names = [_snake(d) for d in dim_ids]
@@ -221,7 +221,7 @@ def _payload_frame(
     payload: dict[str, Any], *, tidy: bool, include_labels: bool
 ) -> pd.DataFrame:
     """
-    Turn a JSON-stat payload into the default or the tidy DataFrame.
+    This function turns a JSON-stat payload into the default or the tidy DataFrame.
 
     A payload without observations gives an empty frame that still has its
     columns: in the default shape each dimension (and its ``_label`` column)
@@ -240,7 +240,7 @@ def _payload_frame(
         ImportError: If pandas is not installed.
     """
     try:
-        import pandas as pd  # Optional dependency, imported on demand.
+        import pandas as pd  # For the optional DataFrame, imported on demand
     except ImportError as exc:  # pragma: no cover
         msg = "pandas is required for to_dataframe(); install the 'pandas' extra."
         raise ImportError(msg) from exc
@@ -263,7 +263,7 @@ def _payload_frame(
 
 def _as_polars(frame: pd.DataFrame) -> pl.DataFrame:
     """
-    Convert a pandas frame to polars, with a clear error if polars is missing.
+    This function converts a pandas frame to polars, with a clear error if polars is missing.
 
     Args:
         frame (pd.DataFrame): The frame to convert.
@@ -272,14 +272,14 @@ def _as_polars(frame: pd.DataFrame) -> pl.DataFrame:
         pl.DataFrame: The same data as a polars frame; an ``ImportError`` that
         names the ``polars`` extra if polars is not installed.
     """
-    from wrapkit.frames import as_polars  # Imports pandas, so only on use.
+    from wrapkit.frames import as_polars  # For the polars conversion (imports pandas)
 
     return as_polars(frame, "eurostat-client")
 
 
 def _tidy(payload: dict[str, Any], *, include_labels: bool) -> Iterator[dict[str, Any]]:
     """
-    Unravel a JSON-stat payload into tidy observation dicts.
+    This function unravels a JSON-stat payload into tidy observation dicts.
 
     JSON-stat stores values in one array flattened row-major over the
     dimensions listed in ``id`` (sizes in ``size``); ``value`` is either a dict
@@ -325,7 +325,7 @@ def _tidy(payload: dict[str, Any], *, include_labels: bool) -> Iterator[dict[str
 
 def _strides(sizes: list[int]) -> list[int]:
     """
-    Return the strides of a row-major array with the given dimension sizes.
+    This function returns the strides of a row-major array with the given dimension sizes.
 
     Args:
         sizes (list[int]): The number of categories of each dimension, in order.
@@ -338,7 +338,7 @@ def _strides(sizes: list[int]) -> list[int]:
 
 def _value_items(payload: dict[str, Any]) -> Iterable[tuple[Any, Any]]:
     """
-    Return a payload's ``(flat index, value)`` pairs, null cells included.
+    This function returns a payload's ``(flat index, value)`` pairs, null cells included.
 
     JSON-stat sends ``value`` either as a dict keyed by the flat index (as a
     string) or as a list.

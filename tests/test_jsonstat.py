@@ -1,33 +1,33 @@
-"""Tests for :mod:`eurostat_client.jsonstat`: unpacking, tidy and polars output."""
+"""This module tests :mod:`eurostat_client.jsonstat`: unpacking, tidy and polars output."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import asyncio
-import sys
+import asyncio  # For running the async client
+import sys  # For hiding polars from the import system
 
-import pandas as pd
-import polars as pl
-import pytest
+import pandas as pd  # For checking the tidy columns and dtypes
+import polars as pl  # For the polars frame type
+import pytest  # For parametrising, monkeypatching and raises
 
 from eurostat_client import (
-    AsyncEurostat,
-    jsonstat,
+    AsyncEurostat,  # For the async client
+    jsonstat,  # For the JSON-stat helpers
 )
 from fakes import (
-    COMEXT_PAYLOAD,
-    COMEXT_TIDY_COLUMNS,
-    EMPTY_PAYLOAD,
-    PAYLOAD,
-    PAYLOAD_UNITS,
-    TIDY_COLUMNS,
-    comext_client,
-    make_client,
-    mock_client,
+    COMEXT_PAYLOAD,  # For the Comext answer
+    COMEXT_TIDY_COLUMNS,  # For the expected Comext tidy columns
+    EMPTY_PAYLOAD,  # For an empty answer
+    PAYLOAD,  # For the dataset answer
+    PAYLOAD_UNITS,  # For the answer with units
+    TIDY_COLUMNS,  # For the expected tidy columns
+    comext_client,  # For a Comext client on the fake API
+    make_client,  # For a client on the fake API
+    mock_client,  # For an async client on a mock transport
 )
 
 
 def test_unravel_decodes_dimensions() -> None:
-    """Flat indices map back to each dimension's code and label, with flags."""
+    """This function checks that flat indices map back to each dimension's code and label, with flags."""
     rows = list(jsonstat._tidy(PAYLOAD, include_labels=True))
     assert len(rows) == 2
     by = {(r["geo"], r["time"]): r for r in rows}
@@ -40,14 +40,14 @@ def test_unravel_decodes_dimensions() -> None:
 
 
 def test_include_labels_false() -> None:
-    """Labels are omitted on request."""
+    """This function checks that labels are omitted on request."""
     rows = list(jsonstat._tidy(PAYLOAD, include_labels=False))
     assert "geo_label" not in rows[0]
     assert set(rows[0]) >= {"geo", "time", "value"}
 
 
 def test_list_values_skip_nulls() -> None:
-    """A list-valued ``value`` is decoded and ``None`` cells are skipped."""
+    """This function checks that a list-valued ``value`` is decoded and ``None`` cells are skipped."""
     payload = {**PAYLOAD, "value": [1, None, None, 4], "status": None}
     rows = list(jsonstat._tidy(payload, include_labels=False))
     assert [(r["geo"], r["time"], r["value"]) for r in rows] == [
@@ -57,7 +57,7 @@ def test_list_values_skip_nulls() -> None:
 
 
 def test_tidy_columns_dtypes_and_order() -> None:
-    """``tidy=True`` gives date, dimensions, value, unit with the shared dtypes."""
+    """This function checks that ``tidy=True`` gives date, dimensions, value, unit with the shared dtypes."""
     es, _ = make_client(PAYLOAD_UNITS)
     df = es.to_dataframe("x", tidy=True)
     assert df.columns.tolist() == TIDY_COLUMNS
@@ -79,7 +79,7 @@ def test_tidy_columns_dtypes_and_order() -> None:
 
 
 def test_tidy_unit_na_without_unit_dimension() -> None:
-    """A dataset without a ``unit`` dimension gets ``<NA>`` units."""
+    """This function checks that a dataset without a ``unit`` dimension gets ``<NA>`` units."""
     es, _ = make_client()
     df = es.to_dataframe("x", tidy=True, include_labels=True)
     assert df.columns.tolist() == ["date", "geo", "value", "unit"]
@@ -91,7 +91,7 @@ def test_tidy_unit_na_without_unit_dimension() -> None:
 
 
 def test_default_shape_unchanged() -> None:
-    """Without ``tidy`` the frame keeps codes, labels and flags as before."""
+    """This function checks that without ``tidy`` the frame keeps codes, labels and flags as before."""
     es, _ = make_client(PAYLOAD_UNITS)
     df = es.to_dataframe("x")
     assert df.columns.tolist() == [
@@ -122,18 +122,18 @@ def test_default_shape_unchanged() -> None:
     ],
 )
 def test_period_start(code: str, expected: str) -> None:
-    """Every Eurostat time code maps to the start of its period."""
+    """This function checks that every Eurostat time code maps to the start of its period."""
     assert jsonstat._period_start(code) == pd.Timestamp(expected).to_pydatetime()
 
 
 @pytest.mark.parametrize("code", ["2022-13", "2022-W60", "total", ""])
 def test_period_start_unknown(code: str) -> None:
-    """Unparsable or impossible codes give no date."""
+    """This function checks that unparsable or impossible codes give no date."""
     assert jsonstat._period_start(code) is None
 
 
 def test_snake_and_time_dim() -> None:
-    """Dimension ids are snake-cased; the time role falls back to ``time``."""
+    """This function checks that dimension ids are snake-cased; the time role falls back to ``time``."""
     assert jsonstat._snake("nace_r2") == "nace_r2"
     assert jsonstat._snake("RegioS") == "regio_s"
     assert jsonstat._time_dim({"role": {"time": ["TIME_PERIOD"]}}) == "TIME_PERIOD"
@@ -141,7 +141,7 @@ def test_snake_and_time_dim() -> None:
 
 
 def test_as_polars() -> None:
-    """``as_polars=True`` returns a polars frame with the same columns."""
+    """This function checks that ``as_polars=True`` returns a polars frame with the same columns."""
     es, _ = make_client(PAYLOAD_UNITS)
     out = es.to_dataframe("x", tidy=True, as_polars=True)
     assert isinstance(out, pl.DataFrame)
@@ -154,7 +154,7 @@ def test_as_polars() -> None:
 
 
 def test_as_polars_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without polars the error names the extra to install."""
+    """This function checks that without polars the error names the extra to install."""
     monkeypatch.setitem(sys.modules, "polars", None)
     es, _ = make_client()
     with pytest.raises(ImportError, match=r'pip install "eurostat-client\[polars\]"'):
@@ -162,7 +162,7 @@ def test_as_polars_missing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_tidy_unknown_time_codes_raise() -> None:
-    """Unrecognised time codes raise rather than collapsing into NaT dates."""
+    """This function checks that unrecognised time codes raise rather than collapsing into NaT dates."""
     time = {"label": "Time", "category": {"index": {"2020-X1": 0, "2020-X2": 1}}}
     payload = {**PAYLOAD, "dimension": {**PAYLOAD["dimension"], "time": time}}
     es, _ = make_client(payload)
@@ -173,7 +173,7 @@ def test_tidy_unknown_time_codes_raise() -> None:
 
 
 def test_empty_result_keeps_columns() -> None:
-    """A request without observations still gives the frame's columns."""
+    """This function checks that a request without observations still gives the frame's columns."""
     es, _ = make_client(EMPTY_PAYLOAD)
     assert es.data("x") == []
     df = es.to_dataframe("x")
@@ -193,7 +193,7 @@ def test_empty_result_keeps_columns() -> None:
 
 
 def test_empty_result_dtypes_match_a_full_one() -> None:
-    """The empty frame's code and label columns have the dtypes rows would give."""
+    """This function checks that the empty frame's code and label columns have the dtypes rows would give."""
     es, session = make_client()
     full = es.to_dataframe("x")
     session.payload = {**PAYLOAD, "value": {}, "status": {}}
@@ -207,7 +207,7 @@ def test_empty_result_dtypes_match_a_full_one() -> None:
 
 
 def test_empty_comext_result_keeps_columns() -> None:
-    """A Comext request that matches nothing keeps every dimension column."""
+    """This function checks that a Comext request that matches nothing keeps every dimension column."""
     es, _ = comext_client({**COMEXT_PAYLOAD, "value": {}})
     df = es.to_dataframe("DS-045409", include_labels=False)
     assert df.columns.tolist() == [*COMEXT_PAYLOAD["id"], "value"]
@@ -217,11 +217,11 @@ def test_empty_comext_result_keeps_columns() -> None:
 
 
 def test_empty_result_async_matches_sync() -> None:
-    """The async client returns the same empty frame."""
+    """This function checks that the async client returns the same empty frame."""
     es, _ = make_client(EMPTY_PAYLOAD)
 
     async def run() -> pd.DataFrame:
-        """Fetch the empty payload."""
+        """This function fetches the empty payload."""
         async with AsyncEurostat(client=mock_client(EMPTY_PAYLOAD)) as aes:
             return await aes.to_dataframe("x")
 

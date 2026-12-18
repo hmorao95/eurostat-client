@@ -1,17 +1,17 @@
-"""Tests for the package interface: exports and versions."""
+"""This module tests the package interface: exports and versions."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import re
-from pathlib import Path
+import re  # For finding the version strings
+from pathlib import Path  # For the repository files
 
-import eurostat_client
-from eurostat_client import Eurostat
-from eurostat_client import cli as es_cli
+import eurostat_client  # For the version and the public names
+from eurostat_client import Eurostat  # For the client's async alias
+from eurostat_client import cli as es_cli  # For the CLI entry point
 
 
 def test_public_api() -> None:
-    """The package re-exports the public names."""
+    """This function checks that the package re-exports the public names."""
     assert eurostat_client.__all__ == [
         "BASE",
         "COMEXT_BASE",
@@ -28,7 +28,7 @@ def test_public_api() -> None:
 
 
 def test_version_matches_citation_and_readme() -> None:
-    """The pyproject, CITATION.cff, README citation and package versions agree."""
+    """This function checks that the pyproject, CITATION.cff, README citation and package versions agree."""
     root = Path(__file__).resolve().parents[1]
     pyproject = (root / "pyproject.toml").read_text("utf-8")
     citation = (root / "CITATION.cff").read_text("utf-8")

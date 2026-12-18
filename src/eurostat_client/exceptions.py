@@ -1,5 +1,5 @@
 """
-Exception and warning classes of :mod:`eurostat_client`.
+This module defines the exception and warning classes of :mod:`eurostat_client`.
 
 :class:`ExtractionPendingError` is raised when a big extraction is still being
 prepared; :class:`MissingCodesWarning` is issued when requested codes have no
@@ -7,12 +7,12 @@ observation in the response. A client asked to go faster than ``RATE_LIMIT``
 raises wrapkit's ``RateLimitError``.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
 
 class ExtractionPendingError(RuntimeError):
     """
-    Eurostat is still preparing a big extraction after the polling timeout.
+    This class signals that Eurostat is still preparing a big extraction after the polling timeout.
 
     The API answers a request it treats asynchronously with an
     ``ASYNCHRONOUS_RESPONSE`` warning (status 413) instead of data, and has no
@@ -25,7 +25,7 @@ class ExtractionPendingError(RuntimeError):
 
 class MissingCodesWarning(UserWarning):
     """
-    A requested code has no observation in the response.
+    This class warns that a requested code has no observation in the response.
 
     Eurostat does not reject a filter code it has no data for. The
     dissemination API drops an unknown code from the dimension's categories;

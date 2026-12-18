@@ -1,25 +1,25 @@
-"""Tests for :mod:`eurostat_client.incremental`: Parquet, update_csv and new_observations."""
+"""This module tests :mod:`eurostat_client.incremental`: Parquet, update_csv and new_observations."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import logging
-from pathlib import Path
+import logging  # For log levels
+from pathlib import Path  # For the temporary output paths
 
-import pandas as pd
-import pytest
+import pandas as pd  # For building and reading back DataFrames
+import pytest  # For parametrising and log capture
 
-from eurostat_client import incremental
+from eurostat_client import incremental  # For the incremental helpers
 from fakes import (
-    EMPTY_PAYLOAD,
-    PAYLOAD_UNITS,
-    TIDY_COLUMNS,
-    make_client,
-    revised,
+    EMPTY_PAYLOAD,  # For an empty answer
+    PAYLOAD_UNITS,  # For the answer with units
+    TIDY_COLUMNS,  # For the expected tidy columns
+    make_client,  # For a client on the fake API
+    revised,  # For an answer with revised values
 )
 
 
 def test_to_parquet_round_trip(tmp_path: Path) -> None:
-    """The Parquet file reads back equal to the frame, in both shapes."""
+    """This function checks that the Parquet file reads back equal to the frame, in both shapes."""
     # Numeric values, no flags: pandas versions disagree on how a partly missing
     # object column (``flag``) reads back (None or NaN), which is not ours to test.
     numeric = {**PAYLOAD_UNITS, "value": {"0": 1.5, "1": 2.0, "4": 100.0}, "status": {}}
@@ -34,7 +34,7 @@ def test_to_parquet_round_trip(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("shape", ["default", "tidy"])
 def test_update_csv_cycle(tmp_path: Path, shape: str) -> None:
-    """First run writes all, a rerun is a no-op, a revision is upserted."""
+    """This function checks that first run writes all, a rerun is a no-op, a revision is upserted."""
     tidy = shape == "tidy"
     es, session = make_client(PAYLOAD_UNITS)
     path = tmp_path / "x.csv"
@@ -58,7 +58,7 @@ def test_update_csv_cycle(tmp_path: Path, shape: str) -> None:
 
 @pytest.mark.parametrize("shape", ["default", "tidy"])
 def test_update_csv_zero_byte_file_is_a_first_run(tmp_path: Path, shape: str) -> None:
-    """A zero-byte stored CSV counts as no prior extract instead of raising."""
+    """This function checks that a zero-byte stored CSV counts as no prior extract instead of raising."""
     tidy = shape == "tidy"
     es, _ = make_client(PAYLOAD_UNITS)
     path = tmp_path / "x.csv"
@@ -73,7 +73,7 @@ def test_update_csv_zero_byte_file_is_a_first_run(tmp_path: Path, shape: str) ->
 def test_update_csv_empty_pull_leaves_file_untouched(
     tmp_path: Path, shape: str
 ) -> None:
-    """An empty fresh pull reports no new rows and leaves the CSV as it is."""
+    """This function checks that an empty fresh pull reports no new rows and leaves the CSV as it is."""
     tidy = shape == "tidy"
     es, session = make_client(PAYLOAD_UNITS)
     path = tmp_path / "x.csv"
@@ -87,7 +87,7 @@ def test_update_csv_empty_pull_leaves_file_untouched(
 
 @pytest.mark.parametrize("shape", ["default", "tidy"])
 def test_update_csv_empty_first_pull_writes_nothing(tmp_path: Path, shape: str) -> None:
-    """An empty first pull writes no file, so the next real pull is a first run."""
+    """This function checks that an empty first pull writes no file, so the next real pull is a first run."""
     tidy = shape == "tidy"
     es, session = make_client(EMPTY_PAYLOAD)
     path = tmp_path / "x.csv"
@@ -102,7 +102,7 @@ def test_update_csv_empty_first_pull_writes_nothing(tmp_path: Path, shape: str) 
 def test_update_csv_columnless_file_is_no_prior_extract(
     tmp_path: Path, shape: str
 ) -> None:
-    """A stored CSV without columns (only a blank line) counts as no extract."""
+    """This function checks that a stored CSV without columns (only a blank line) counts as no extract."""
     tidy = shape == "tidy"
     es, _ = make_client(PAYLOAD_UNITS)
     path = tmp_path / "x.csv"
@@ -114,7 +114,7 @@ def test_update_csv_columnless_file_is_no_prior_extract(
 
 
 def test_update_csv_flag_revision(tmp_path: Path) -> None:
-    """A changed status flag alone counts as a revision."""
+    """This function checks that a changed status flag alone counts as a revision."""
     es, session = make_client(PAYLOAD_UNITS)
     path = tmp_path / "x.csv"
     es.update_csv(path, "x")
@@ -133,7 +133,7 @@ def test_update_csv_flag_revision(tmp_path: Path) -> None:
 
 
 def test_update_csv_logs(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """Each outcome is logged at INFO."""
+    """This function checks that each outcome is logged at INFO."""
     es, session = make_client(PAYLOAD_UNITS)
     path = tmp_path / "x.csv"
     with caplog.at_level(logging.INFO, logger="eurostat_client"):
@@ -149,7 +149,7 @@ def test_update_csv_logs(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> No
 
 
 def test_new_observations(tmp_path: Path) -> None:
-    """Only rows missing from the extract (and, optionally, revisions) return."""
+    """This function checks that only rows missing from the extract (and, optionally, revisions) return."""
     es, session = make_client(PAYLOAD_UNITS)
     existing = es.to_dataframe("x", tidy=True)
     session.payload = revised(PAYLOAD_UNITS)
@@ -166,7 +166,7 @@ def test_new_observations(tmp_path: Path) -> None:
 
 
 def test_csv_round_trip_keeps_text_codes(tmp_path: Path) -> None:
-    """Codes that look numeric or like NA survive the CSV round trip."""
+    """This function checks that codes that look numeric or like NA survive the CSV round trip."""
     payload = {
         "id": ["geo", "time"],
         "size": [2, 1],
@@ -186,7 +186,7 @@ def test_csv_round_trip_keeps_text_codes(tmp_path: Path) -> None:
 
 
 def test_select_new_other_shape_is_all_new() -> None:
-    """A prior extract without the key columns makes every row new."""
+    """This function checks that a prior extract without the key columns makes every row new."""
     fresh = pd.DataFrame({"geo": ["DE"], "value": [1.0]})
     other = pd.DataFrame({"country": ["DE"], "value": [1.0]})
     assert len(incremental._select_new(fresh, other, ["geo"])) == 1
