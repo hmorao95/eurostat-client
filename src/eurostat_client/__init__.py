@@ -1,5 +1,5 @@
 """
-Public package interface for :mod:`eurostat_client`.
+This module is the public package interface for :mod:`eurostat_client`.
 
 This package wraps the Eurostat dissemination API (EU open statistics) and
 unpacks its JSON-stat responses into tidy per-observation rows. The clients
@@ -18,18 +18,21 @@ Exports:
     main: Entry point for the ``python-fire`` command-line interface.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from eurostat_client.cli import main
+from eurostat_client.cli import main  # For re-exporting the CLI entry point
 from eurostat_client.client import (
-    BASE,
-    COMEXT_BASE,
-    RATE_LIMIT,
-    AsyncEurostat,
-    Eurostat,
-    build_session,
+    BASE,  # For re-exporting the dissemination API base URL
+    COMEXT_BASE,  # For re-exporting the Comext base URL
+    RATE_LIMIT,  # For re-exporting the rate limit
+    AsyncEurostat,  # For re-exporting the async client
+    Eurostat,  # For re-exporting the sync client
+    build_session,  # For re-exporting the session builder
 )
-from eurostat_client.exceptions import ExtractionPendingError, MissingCodesWarning
+from eurostat_client.exceptions import (
+    ExtractionPendingError,  # For re-exporting the pending-extraction error
+    MissingCodesWarning,  # For re-exporting the missing-codes warning
+)
 
 #: The package version (kept equal to pyproject.toml and CITATION.cff).
 __version__ = "0.4.1"

@@ -1,31 +1,31 @@
-"""Tests for ``python -m eurostat_client``."""
+"""This module tests ``python -m eurostat_client``."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import os
-import runpy
-import subprocess  # ruff: ignore[suspicious-subprocess-import] - runs python -m eurostat_client --help
-import sys
-from pathlib import Path
+import os  # For the child process environment
+import runpy  # For running the package as ``python -m``
+import subprocess  # For the --help child run  # ruff: ignore[suspicious-subprocess-import] - runs python -m eurostat_client --help
+import sys  # For the arguments, modules and interpreter
+from pathlib import Path  # For the repository root
 
-import pytest
+import pytest  # For monkeypatching and output capture
 
-from eurostat_client import Eurostat, cli
-from eurostat_client import __main__ as entry
-from fakes import PAYLOAD
+from eurostat_client import Eurostat, cli  # For the client and the CLI module
+from eurostat_client import __main__ as entry  # For the ``python -m`` entry module
+from fakes import PAYLOAD  # For the dataset answer
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_main_module_runs_cli() -> None:
-    """``python -m eurostat_client`` runs the console-script entry point."""
+    """This function checks that ``python -m eurostat_client`` runs the console-script entry point."""
     assert vars(entry)["cli"] is cli.cli
 
 
 def test_python_dash_m(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``python -m eurostat_client`` runs the CLI."""
+    """This function checks that ``python -m eurostat_client`` runs the CLI."""
     # Imported above; runpy warns when it re-runs a module already loaded.
     monkeypatch.delitem(sys.modules, "eurostat_client.__main__")
     monkeypatch.setattr(cli, "_utf8_pipes", lambda: None)
@@ -36,7 +36,7 @@ def test_python_dash_m(
 
 
 def test_python_dash_m_help() -> None:
-    """``python -m eurostat_client --help`` shows the help and exits 0."""
+    """This function checks that ``python -m eurostat_client --help`` shows the help and exits 0."""
     result = subprocess.run(
         [sys.executable, "-m", "eurostat_client", "--help"],
         capture_output=True,

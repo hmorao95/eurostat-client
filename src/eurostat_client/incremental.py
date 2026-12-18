@@ -1,5 +1,5 @@
 """
-Helpers for incremental updates of a stored extract; no HTTP.
+This module provides helpers for incremental updates of a stored extract; no HTTP.
 
 :meth:`eurostat_client.Eurostat.update_csv` and
 :meth:`eurostat_client.Eurostat.new_observations` use them to find the key
@@ -7,20 +7,23 @@ columns, read a stored CSV back, pick the new and revised rows and write the
 merged file.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from pathlib import Path
-from typing import TYPE_CHECKING
+from pathlib import Path  # For the CSV and Parquet paths
+from typing import TYPE_CHECKING  # For imports needed only by the type checker
 
-from wrapkit.log import package_logger
+from wrapkit.log import package_logger  # For the package logger
 
-from eurostat_client.jsonstat import _LABEL_SUFFIX, _MEASURE_COLUMNS
+from eurostat_client.jsonstat import (
+    _LABEL_SUFFIX,  # For the label column suffix
+    _MEASURE_COLUMNS,  # For the measure columns
+)
 
 # The package logger: the same logger object as the client's (getLogger by name).
 _log = package_logger("eurostat_client")
 
 if TYPE_CHECKING:
-    import pandas as pd
+    import pandas as pd  # For the DataFrame and Series types
 
 
 # --------------------------------------------------------------------------- #
@@ -30,7 +33,7 @@ if TYPE_CHECKING:
 
 def _key_columns(frame: pd.DataFrame) -> list[str]:
     """
-    Return the columns that identify an observation.
+    This function returns the columns that identify an observation.
 
     Every column except the measurements (``value``, ``flag``) and the
     ``<dim>_label`` columns: in the default shape the dimension codes (with
@@ -53,7 +56,7 @@ def _key_columns(frame: pd.DataFrame) -> list[str]:
 
 def _key_strings(series: pd.Series) -> pd.Series:
     """
-    Render a column as comparable strings, ``""`` for a missing value.
+    This function renders a column as comparable strings, ``""`` for a missing value.
 
     A CSV round trip changes dtypes (``"2020"`` comes back as an integer, a
     date as text, ``<NA>`` as ``NaN``), so keys are compared as text.
@@ -69,7 +72,7 @@ def _key_strings(series: pd.Series) -> pd.Series:
 
 def _unchanged(current: pd.Series, previous: pd.Series) -> pd.Series:
     """
-    Flag the positions where a measurement did not change.
+    This function flags the positions where a measurement did not change.
 
     Numbers compare numerically (so ``10`` equals ``10.0`` after a CSV round
     trip), anything else as text; two missing values count as unchanged.
@@ -81,7 +84,7 @@ def _unchanged(current: pd.Series, previous: pd.Series) -> pd.Series:
     Returns:
         pd.Series: ``True`` where the value is unchanged.
     """
-    import pandas as pd
+    import pandas as pd  # For comparing values, imported only when used
 
     cur_num = pd.to_numeric(current, errors="coerce")
     prev_num = pd.to_numeric(previous, errors="coerce")
@@ -97,7 +100,7 @@ def _read_existing(
     existing: pd.DataFrame | str | Path, fresh: pd.DataFrame
 ) -> pd.DataFrame:
     """
-    Load a prior extract into a frame comparable with ``fresh``.
+    This function loads a prior extract into a frame comparable with ``fresh``.
 
     A CSV is read as text (so codes such as ``"01"`` or ``"NA"`` survive), then
     the columns that are numeric or datetime in ``fresh`` are converted back. A
@@ -112,7 +115,7 @@ def _read_existing(
     Returns:
         pd.DataFrame: The prior extract.
     """
-    import pandas as pd
+    import pandas as pd  # For reading the stored CSV, imported only when used
 
     if not isinstance(existing, (str, Path)):
         return existing.copy()
@@ -143,7 +146,7 @@ def _select_new(
     include_revisions: bool = True,
 ) -> pd.DataFrame:
     """
-    Return the rows of ``fresh`` that are new (or revised) versus ``existing``.
+    This function returns the rows of ``fresh`` that are new (or revised) versus ``existing``.
 
     A fresh row is new when its key is absent from ``existing``; with
     ``include_revisions`` it is also selected when its key exists but a
@@ -158,7 +161,7 @@ def _select_new(
     Returns:
         pd.DataFrame: The selected rows of ``fresh`` (fresh index dropped).
     """
-    import pandas as pd
+    import pandas as pd  # For selecting rows, imported only when used
 
     fresh = fresh.reset_index(drop=True)
     # An empty pull (e.g. polling before new data exists) has nothing new.
@@ -196,7 +199,7 @@ def _upsert(
     existing: pd.DataFrame, fresh: pd.DataFrame, key_cols: list[str]
 ) -> pd.DataFrame:
     """
-    Merge a fresh pull into a prior extract, fresh rows winning on a key clash.
+    This function merges a fresh pull into a prior extract, fresh rows winning on a key clash.
 
     History absent from ``fresh`` is kept. The result is sorted by the key
     (with ``date`` last, so each series reads in time order).
@@ -209,7 +212,7 @@ def _upsert(
     Returns:
         pd.DataFrame: The combined extract.
     """
-    import pandas as pd
+    import pandas as pd  # For merging rows, imported only when used
 
     frames = [f for f in (existing, fresh) if not f.empty]
     combined = pd.concat(frames, ignore_index=True)
@@ -224,7 +227,7 @@ def _upsert(
 
 def _update_csv(path: Path, fresh: pd.DataFrame) -> pd.DataFrame:
     """
-    Create or upsert a CSV extract from a fresh pull (see ``update_csv``).
+    This function creates or upserts a CSV extract from a fresh pull (see ``update_csv``).
 
     Args:
         path (Path): The CSV to create or update.

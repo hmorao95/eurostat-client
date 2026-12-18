@@ -1,5 +1,5 @@
 """
-Eurostat client: the EU open statistics dissemination API.
+This module provides the Eurostat client for the EU open statistics dissemination API.
 
 A generic wrapper over the Eurostat dissemination REST API. It works for any
 dataset code (e.g. ``sts_inpr_m``, ``iww_go_qnave``, ``tran_hv_frmod``), fetches
@@ -46,42 +46,57 @@ Example:
         )
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import asyncio  # Backs the async client's concurrency limit and poll sleeps.
-import time  # Times each request for the debug log and paces polls.
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, overload
+import asyncio  # For the async concurrency limit and poll sleeps
+import time  # For timing requests and pacing polls
+from pathlib import Path  # For the output file paths
+from typing import (
+    TYPE_CHECKING,  # For imports needed only by the type checker
+    Any,  # For the JSON values and keyword arguments
+    ClassVar,  # For the class-level settings
+    Literal,  # For the as_polars flag types
+    Self,  # For the comext classmethod's return type
+    overload,  # For the as_polars return types
+)
 
-import requests
-from wrapkit import http
-from wrapkit.client import AsyncBaseClient, BaseClient
-from wrapkit.io import write_frame
-from wrapkit.log import package_logger
+import requests  # For the sync session and its responses
+from wrapkit import http  # For the rate limits, retry policy and throttles
+from wrapkit.client import AsyncBaseClient, BaseClient  # For the shared client bases
+from wrapkit.io import write_frame  # For the Parquet writer
+from wrapkit.log import package_logger  # For the package logger
 
-from eurostat_client.exceptions import ExtractionPendingError
+from eurostat_client.exceptions import ExtractionPendingError  # For the pending error
 from eurostat_client.incremental import (
-    _key_columns,
-    _read_existing,
-    _select_new,
-    _update_csv,
+    _key_columns,  # For the columns that identify a row
+    _read_existing,  # For loading the stored extract
+    _select_new,  # For picking the new and revised rows
+    _update_csv,  # For the incremental CSV update
 )
 from eurostat_client.jsonstat import (
-    _as_polars,
-    _dataset_items,
-    _dimensions,
-    _payload_frame,
-    _tidy,
+    _as_polars,  # For the polars conversion
+    _dataset_items,  # For splitting a multi-dataset answer
+    _dimensions,  # For the dimension listing
+    _payload_frame,  # For the default-shape DataFrame
+    _tidy,  # For the tidy rows
 )
-from eurostat_client.missing_codes import _CODE_LISTS, _warn_missing
+from eurostat_client.missing_codes import (
+    _CODE_LISTS,  # For the code-list parameters
+    _warn_missing,  # For warning about missing codes
+)
 
 if TYPE_CHECKING:
-    import logging
-    from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
+    import logging  # For the logger type
+    from collections.abc import (
+        AsyncIterator,  # For the async row iterator type
+        Iterable,  # For the dataset list type
+        Iterator,  # For the row iterator type
+        Mapping,  # For the filter mapping type
+    )
 
-    import httpx  # The async client is built on ``httpx`` (through wrapkit).
-    import pandas as pd
-    import polars as pl
+    import httpx  # For the async client and its responses
+    import pandas as pd  # For the DataFrame type
+    import polars as pl  # For the polars return type
 
 
 BASE = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data"
@@ -146,7 +161,7 @@ def build_session(
     user_agent: str = _USER_AGENT,
 ) -> requests.Session:
     """
-    Build a ``requests`` session with the client's User-Agent.
+    This function builds a ``requests`` session with the client's User-Agent.
 
     The session does not retry by itself: :class:`Eurostat` retries each
     request through wrapkit's :class:`~wrapkit.client.BaseClient`, so every
@@ -166,7 +181,7 @@ def build_session(
 
 def _pending_warning(payload: object) -> str | None:
     """
-    Return the API's "treated asynchronously" warning, if ``payload`` is one.
+    This function returns the API's "treated asynchronously" warning, if ``payload`` is one.
 
     Args:
         payload (object): A decoded JSON answer (or ``None`` when the body was
@@ -186,7 +201,7 @@ def _pending_warning(payload: object) -> str | None:
 
 def _json_or_none(resp: requests.Response | httpx.Response) -> Any:  # ruff: ignore[any-type] - decoded JSON has no static type
     """
-    Decode a response body as JSON, or return ``None`` when it is not JSON.
+    This function decodes a response body as JSON, or returns ``None`` when it is not JSON.
 
     Args:
         resp (requests.Response | httpx.Response): The response.
@@ -202,7 +217,7 @@ def _json_or_none(resp: requests.Response | httpx.Response) -> Any:  # ruff: ign
 
 def _check_poll_args(interval: float, timeout: float) -> None:
     """
-    Validate the polling settings for asynchronous answers.
+    This function validates the polling settings for asynchronous answers.
 
     Args:
         interval (float): Seconds between two polls.
@@ -222,7 +237,7 @@ def _check_poll_args(interval: float, timeout: float) -> None:
 
 def _pending_message(dataset: str, label: str, timeout: float) -> str:
     """
-    Build the message of :class:`ExtractionPendingError`.
+    This function builds the message of :class:`ExtractionPendingError`.
 
     Args:
         dataset (str): The dataset code.
@@ -240,7 +255,7 @@ def _pending_message(dataset: str, label: str, timeout: float) -> str:
 
 class _EurostatBase:
     """
-    The settings and hooks both clients share.
+    This class holds the settings and hooks both clients share.
 
     The class attributes are the settings wrapkit's
     :class:`~wrapkit.client.BaseClient` and
@@ -276,7 +291,7 @@ class _EurostatBase:
     @property
     def base(self) -> str:
         """
-        The data endpoint every request goes to, without trailing slash.
+        This method returns the data endpoint every request goes to, without trailing slash.
 
         Returns:
             str: wrapkit's ``base_url``, under the name the client has always
@@ -287,7 +302,7 @@ class _EurostatBase:
     @base.setter
     def base(self, value: str) -> None:
         """
-        Point later requests at another endpoint.
+        This method points later requests at another endpoint.
 
         Args:
             value (str): The new data endpoint.
@@ -302,7 +317,7 @@ class _EurostatBase:
         body: object = None,
     ) -> None:
         """
-        Log a request at DEBUG: method, dataset and the query as a dict.
+        This method logs a request at DEBUG: method, dataset and the query as a dict.
 
         The API needs no key, so the full query is safe to log.
 
@@ -317,7 +332,7 @@ class _EurostatBase:
 
     def _check(self, resp: requests.Response | httpx.Response, label: str) -> None:  # ruff: ignore[no-self-use] - a wrapkit hook
         """
-        Accept every answer: ``dataset_json`` reads it.
+        This method accepts every answer: ``dataset_json`` reads it.
 
         An extraction Eurostat treats asynchronously may come with any status,
         so ``dataset_json`` first polls it, then raises the HTTP library's
@@ -332,7 +347,7 @@ class _EurostatBase:
 
     def _repr_fields(self) -> dict[str, object]:
         """
-        Return what ``repr`` shows: the endpoint, the language and the timeout.
+        This method returns what ``repr`` shows: the endpoint, the language and the timeout.
 
         Returns:
             dict[str, object]: ``base``, ``lang`` and ``timeout``.
@@ -342,7 +357,7 @@ class _EurostatBase:
 
 class Eurostat(_EurostatBase, BaseClient):
     """
-    Wrapper over the Eurostat dissemination API (JSON-stat).
+    This class is a wrapper over the Eurostat dissemination API (JSON-stat).
 
     The API is public and needs no key. Every request goes through
     :meth:`dataset_json`, which adds ``format=JSON`` and the client language.
@@ -379,7 +394,7 @@ class Eurostat(_EurostatBase, BaseClient):
         async_timeout: float = _ASYNC_TIMEOUT,
     ) -> None:
         """
-        Create a client.
+        This method creates a client.
 
         Args:
             base (str): The data endpoint URL; a trailing slash is stripped.
@@ -418,7 +433,7 @@ class Eurostat(_EurostatBase, BaseClient):
     @property
     def throttle(self) -> http.Throttle:
         """
-        The throttle every attempt waits on.
+        This method returns the throttle every attempt waits on.
 
         Returns:
             wrapkit.http.Throttle: The throttle, shared by key with every
@@ -429,7 +444,7 @@ class Eurostat(_EurostatBase, BaseClient):
     @classmethod
     def comext(cls, **kwargs: Any) -> Self:
         """
-        Create a client for Comext, Eurostat's international trade database.
+        This method creates a client for Comext, Eurostat's international trade database.
 
         Comext (detailed trade in goods by CN8 product, partner and flow, e.g.
         dataset ``DS-045409``) is served from :data:`COMEXT_BASE` with the same
@@ -450,7 +465,7 @@ class Eurostat(_EurostatBase, BaseClient):
         self, dataset: str, filters: dict[str, Any] | None = None, **extra: Any
     ) -> dict[str, Any]:
         """
-        Fetch the raw JSON-stat payload for a dataset.
+        This method fetches the raw JSON-stat payload for a dataset.
 
         ``filters`` maps a dimension to a code or a list of codes (sent as
         repeated query keys, e.g. ``{"geo": ["DE", "FR"]}``). ``extra`` passes
@@ -517,7 +532,7 @@ class Eurostat(_EurostatBase, BaseClient):
         **extra: Any,
     ) -> Iterator[dict[str, Any]]:
         """
-        Yield one tidy dict per observation, decoding every dimension.
+        This method yields one tidy dict per observation, decoding every dimension.
 
         Only cells that carry a value are yielded (JSON-stat omits empties).
 
@@ -542,7 +557,7 @@ class Eurostat(_EurostatBase, BaseClient):
         self, dataset: str, filters: dict[str, Any] | None = None, **kwargs: Any
     ) -> list[dict[str, Any]]:
         """
-        Return all observations as a list (see :meth:`iter_data`).
+        This method returns all observations as a list (see :meth:`iter_data`).
 
         Args:
             dataset (str): The Eurostat dataset code.
@@ -558,7 +573,7 @@ class Eurostat(_EurostatBase, BaseClient):
         self, dataset: str, filters: dict[str, Any] | None = None, **extra: Any
     ) -> dict[str, dict[str, Any]]:
         """
-        Describe the dataset's dimensions, in order.
+        This method describes the dataset's dimensions, in order.
 
         Pass a tight ``filters`` (e.g. one geo, one time) to keep the metadata
         request small.
@@ -586,7 +601,7 @@ class Eurostat(_EurostatBase, BaseClient):
         **extra: Any,
     ) -> pd.DataFrame:
         """
-        Fetch a dataset into a pandas DataFrame, default or tidy shape.
+        This method fetches a dataset into a pandas DataFrame, default or tidy shape.
 
         The single place the DataFrame methods (:meth:`to_dataframe`, the
         writers and the incremental update) fetch through, so they all honour
@@ -640,7 +655,7 @@ class Eurostat(_EurostatBase, BaseClient):
         **kwargs: Any,
     ) -> pd.DataFrame | pl.DataFrame:
         """
-        Return the observations as a pandas (or polars) DataFrame.
+        This method returns the observations as a pandas (or polars) DataFrame.
 
         By default the frame has one column per dimension code, a
         ``<dim>_label`` column next to each (unless ``include_labels=False``),
@@ -702,7 +717,7 @@ class Eurostat(_EurostatBase, BaseClient):
         **kwargs: Any,
     ) -> dict[str, pd.DataFrame] | dict[str, pl.DataFrame]:
         """
-        Fetch several datasets, one :meth:`to_dataframe` call each.
+        This method fetches several datasets, one :meth:`to_dataframe` call each.
 
         The sync twin of :meth:`AsyncEurostat.to_dataframes`, which fetches the
         same datasets concurrently.
@@ -737,7 +752,7 @@ class Eurostat(_EurostatBase, BaseClient):
         **kwargs: Any,
     ) -> Path:
         """
-        Fetch a dataset and write it to a Parquet file in one step.
+        This method fetches a dataset and writes it to a Parquet file in one step.
 
         Uses pandas' ``pyarrow`` engine (part of the ``pandas`` extra).
 
@@ -766,7 +781,7 @@ class Eurostat(_EurostatBase, BaseClient):
         **kwargs: Any,
     ) -> pd.DataFrame:
         """
-        Fetch only the observations missing from an already-extracted set.
+        This method fetches only the observations missing from an already-extracted set.
 
         Given what has already been pulled (a DataFrame, or the path of a CSV
         written by :meth:`update_csv` or ``to_dataframe(...).to_csv``), this
@@ -813,7 +828,7 @@ class Eurostat(_EurostatBase, BaseClient):
         **kwargs: Any,
     ) -> pd.DataFrame:
         """
-        Incrementally update a CSV extract with new and revised observations.
+        This method incrementally updates a CSV extract with new and revised observations.
 
         On the first run (the file does not exist yet) this writes the full
         extract and returns it. Later runs read the CSV, fetch the dataset
@@ -844,7 +859,7 @@ def _query(
     lang: str, filters: dict[str, Any] | None, extra: dict[str, Any]
 ) -> dict[str, Any]:
     """
-    Build the query parameters of a dataset request.
+    This function builds the query parameters of a dataset request.
 
     Shared by the sync and async clients so both send identical queries:
     ``format=JSON`` and the label language, then the dimension filters, then
@@ -882,7 +897,7 @@ def _query(
 
 class AsyncEurostat(_EurostatBase, AsyncBaseClient):
     """
-    Async counterpart of :class:`Eurostat`, backed by ``httpx.AsyncClient``.
+    This class is the async counterpart of :class:`Eurostat`, backed by ``httpx.AsyncClient``.
 
     Mirrors the read surface of :class:`Eurostat` (:meth:`dataset_json`,
     :meth:`iter_data`, :meth:`data`, :meth:`dimensions`, :meth:`to_dataframe`
@@ -935,7 +950,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
         async_timeout: float = _ASYNC_TIMEOUT,
     ) -> None:
         """
-        Create an async client.
+        This method creates an async client.
 
         Args:
             base (str): The data endpoint URL; a trailing slash is stripped.
@@ -978,7 +993,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
     @classmethod
     def comext(cls, **kwargs: Any) -> Self:
         """
-        Create an async client for Comext (async :meth:`Eurostat.comext`).
+        This method creates an async client for Comext (async :meth:`Eurostat.comext`).
 
         Args:
             **kwargs (Any): Any constructor argument except ``base``.
@@ -991,7 +1006,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
     @property
     def throttle(self) -> http.AsyncThrottle:
         """
-        The throttle every attempt waits on.
+        This method returns the throttle every attempt waits on.
 
         Returns:
             wrapkit.http.AsyncThrottle: The throttle, shared by key with every
@@ -1003,7 +1018,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
         self, dataset: str, filters: dict[str, Any] | None = None, **extra: Any
     ) -> dict[str, Any]:
         """
-        Fetch the raw JSON-stat payload (async :meth:`Eurostat.dataset_json`).
+        This method fetches the raw JSON-stat payload (async :meth:`Eurostat.dataset_json`).
 
         Args:
             dataset (str): The Eurostat dataset code, e.g. ``iww_go_qnave``.
@@ -1061,7 +1076,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
         **extra: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         """
-        Yield one tidy dict per observation (async :meth:`Eurostat.iter_data`).
+        This method yields one tidy dict per observation (async :meth:`Eurostat.iter_data`).
 
         Args:
             dataset (str): The Eurostat dataset code.
@@ -1083,7 +1098,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
         self, dataset: str, filters: dict[str, Any] | None = None, **kwargs: Any
     ) -> list[dict[str, Any]]:
         """
-        Return all observations as a list (async :meth:`Eurostat.data`).
+        This method returns all observations as a list (async :meth:`Eurostat.data`).
 
         Args:
             dataset (str): The Eurostat dataset code.
@@ -1099,7 +1114,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
         self, dataset: str, filters: dict[str, Any] | None = None, **extra: Any
     ) -> dict[str, dict[str, Any]]:
         """
-        Describe the dataset's dimensions (async :meth:`Eurostat.dimensions`).
+        This method describes the dataset's dimensions (async :meth:`Eurostat.dimensions`).
 
         Args:
             dataset (str): The Eurostat dataset code.
@@ -1122,7 +1137,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
         **extra: Any,
     ) -> pd.DataFrame:
         """
-        Fetch a dataset into a pandas DataFrame (async :meth:`Eurostat._frame`).
+        This method fetches a dataset into a pandas DataFrame (async :meth:`Eurostat._frame`).
 
         Args:
             dataset (str): The Eurostat dataset code.
@@ -1171,7 +1186,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
         **kwargs: Any,
     ) -> pd.DataFrame | pl.DataFrame:
         """
-        Return the observations as a DataFrame (async :meth:`Eurostat.to_dataframe`).
+        This method returns the observations as a DataFrame (async :meth:`Eurostat.to_dataframe`).
 
         Args:
             dataset (str): The Eurostat dataset code.
@@ -1217,7 +1232,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
         **kwargs: Any,
     ) -> dict[str, pd.DataFrame] | dict[str, pl.DataFrame]:
         """
-        Fetch several datasets concurrently (async :meth:`Eurostat.to_dataframes`).
+        This method fetches several datasets concurrently (async :meth:`Eurostat.to_dataframes`).
 
         All requests are started at once and the ``max_concurrency`` limit
         keeps at most that many in flight.

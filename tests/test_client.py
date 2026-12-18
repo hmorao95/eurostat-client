@@ -1,49 +1,49 @@
-"""Tests for :mod:`eurostat_client.client`: the sync and async clients, with faked HTTP."""
+"""This module tests :mod:`eurostat_client.client`: the sync and async clients, with faked HTTP."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import asyncio
-import logging
-import time
-from typing import TYPE_CHECKING, Any
+import asyncio  # For running the async client
+import logging  # For log levels
+import time  # For the real clock and sleeps the tests patch
+from typing import TYPE_CHECKING, Any  # For type hints
 
-import httpx
-import pandas as pd
-import polars as pl
-import pytest
-import requests
-from requests.adapters import HTTPAdapter
-from wrapkit import http
+import httpx  # For mock async transports and responses
+import pandas as pd  # For comparing DataFrames
+import polars as pl  # For the polars frame type
+import pytest  # For fixtures, monkeypatching and raises
+import requests  # For responses and HTTP errors
+from requests.adapters import HTTPAdapter  # For the session's retry adapter
+from wrapkit import http  # For the throttles and retry policy
 
 from eurostat_client import (
-    BASE,
-    COMEXT_BASE,
-    RATE_LIMIT,
-    AsyncEurostat,
-    Eurostat,
-    ExtractionPendingError,
-    build_session,
+    BASE,  # For the dissemination API base URL
+    COMEXT_BASE,  # For the Comext base URL
+    RATE_LIMIT,  # For the rate limit
+    AsyncEurostat,  # For the async client
+    Eurostat,  # For the sync client
+    ExtractionPendingError,  # For the not-yet-ready extraction error
+    build_session,  # For the session builder
 )
-from eurostat_client import client as es_client
+from eurostat_client import client as es_client  # For the module's private constants
 from fakes import (
-    COMEXT_FILTERS,
-    COMEXT_PAYLOAD,
-    COMEXT_TIDY_COLUMNS,
-    PAYLOAD,
-    PAYLOAD_UNITS,
-    PENDING,
-    SequenceSession,
-    comext_client,
-    make_client,
-    mock_client,
+    COMEXT_FILTERS,  # For the Comext filters
+    COMEXT_PAYLOAD,  # For the Comext answer
+    COMEXT_TIDY_COLUMNS,  # For the expected Comext tidy columns
+    PAYLOAD,  # For the dataset answer
+    PAYLOAD_UNITS,  # For the answer with units
+    PENDING,  # For the pending-extraction answer
+    SequenceSession,  # For a session that replays answers
+    comext_client,  # For a Comext client on the fake API
+    make_client,  # For a client on the fake API
+    mock_client,  # For an async client on a mock transport
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable  # For the handler type
 
 
 def test_client_base_and_session() -> None:
-    """The default client targets the data endpoint; retries are wrapkit's."""
+    """This function checks that the default client targets the data endpoint; retries are wrapkit's."""
     es = Eurostat()
     assert es.base.endswith("/data")
     assert es.lang == "en"
@@ -57,7 +57,7 @@ def test_client_base_and_session() -> None:
 
 
 def test_dataset_json_builds_request() -> None:
-    """Filters and extra parameters are merged into the query string."""
+    """This function checks that filters and extra parameters are merged into the query string."""
     es, session = make_client()
     payload = es.dataset_json(
         "iww_go_qnave", {"geo": ["DE", "FR"]}, sinceTimePeriod="2020"
@@ -75,14 +75,14 @@ def test_dataset_json_builds_request() -> None:
 
 
 def test_dataset_json_raises_on_http_error() -> None:
-    """HTTP errors propagate as :class:`requests.HTTPError`."""
+    """This function checks that HTTP errors propagate as :class:`requests.HTTPError`."""
     es, _ = make_client(status=400)
     with pytest.raises(requests.HTTPError):
         es.dataset_json("nope")
 
 
 def test_data_and_iter_data() -> None:
-    """``data`` returns the tidy rows that ``iter_data`` yields."""
+    """This function checks that ``data`` returns the tidy rows that ``iter_data`` yields."""
     es, _ = make_client()
     rows = es.data("x", include_labels=False)
     assert rows == list(es.iter_data("x", include_labels=False))
@@ -90,7 +90,7 @@ def test_data_and_iter_data() -> None:
 
 
 def test_dimensions_orders_categories() -> None:
-    """Categories come back in index order with labels (or codes)."""
+    """This function checks that categories come back in index order with labels (or codes)."""
     es, _ = make_client()
     dims = es.dimensions("x")
     assert list(dims) == ["geo", "time"]
@@ -102,7 +102,7 @@ def test_dimensions_orders_categories() -> None:
 
 
 def test_to_dataframe() -> None:
-    """``to_dataframe`` wraps the tidy rows in a DataFrame."""
+    """This function checks that ``to_dataframe`` wraps the tidy rows in a DataFrame."""
     es, _ = make_client()
     df = es.to_dataframe("x")
     assert isinstance(df, pd.DataFrame)
@@ -111,7 +111,7 @@ def test_to_dataframe() -> None:
 
 
 def test_request_is_logged(caplog: pytest.LogCaptureFixture) -> None:
-    """Each request and its HTTP status are logged at DEBUG."""
+    """This function checks that each request and its HTTP status are logged at DEBUG."""
     es, _ = make_client()
     with caplog.at_level(logging.DEBUG, logger="eurostat_client"):
         es.dataset_json("iww_go_qnave", {"geo": "DE"})
@@ -121,7 +121,7 @@ def test_request_is_logged(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_data_logs_summary(caplog: pytest.LogCaptureFixture) -> None:
-    """A fetch reports the number of observations at INFO."""
+    """This function checks that a fetch reports the number of observations at INFO."""
     es, _ = make_client()
     with caplog.at_level(logging.INFO, logger="eurostat_client"):
         es.data("iww_go_qnave")
@@ -129,7 +129,7 @@ def test_data_logs_summary(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_to_dataframes_sync() -> None:
-    """``to_dataframes`` fetches each dataset with its own filters."""
+    """This function checks that ``to_dataframes`` fetches each dataset with its own filters."""
     es, session = make_client()
     frames = es.to_dataframes({"a": {"geo": "DE"}, "b": None}, tidy=True)
     assert list(frames) == ["a", "b"]
@@ -141,12 +141,12 @@ def test_to_dataframes_sync() -> None:
 
 
 def test_async_matches_sync() -> None:
-    """Every async read method returns exactly what the sync client returns."""
+    """This function checks that every async read method returns exactly what the sync client returns."""
     es, _ = make_client(PAYLOAD_UNITS)
     calls: list[httpx.Request] = []
 
     async def run() -> None:
-        """Compare each async method with its sync twin."""
+        """This function compares each async method with its sync twin."""
         client = mock_client(PAYLOAD_UNITS, calls)
         async with AsyncEurostat(BASE + "/", client=client, lang="fr") as aes:
             assert await aes.dataset_json("x") == PAYLOAD_UNITS
@@ -173,11 +173,11 @@ def test_async_matches_sync() -> None:
 
 
 def test_async_to_dataframes_respects_concurrency() -> None:
-    """``to_dataframes`` overlaps requests but never exceeds ``max_concurrency``."""
+    """This function checks that ``to_dataframes`` overlaps requests but never exceeds ``max_concurrency``."""
     state = {"now": 0, "peak": 0}
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        """Serve the payload slowly, tracking how many requests overlap."""
+        """This function serves the payload slowly, tracking how many requests overlap."""
         state["now"] += 1
         state["peak"] = max(state["peak"], state["now"])
         await asyncio.sleep(0.01)
@@ -185,7 +185,7 @@ def test_async_to_dataframes_respects_concurrency() -> None:
         return httpx.Response(200, json=PAYLOAD)
 
     async def run() -> dict[str, pd.DataFrame]:
-        """Fetch six datasets at once."""
+        """This function fetches six datasets at once."""
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         async with AsyncEurostat(client=client, max_concurrency=2) as aes:
             return await aes.to_dataframes([f"d{i}" for i in range(6)], tidy=True)
@@ -198,10 +198,10 @@ def test_async_to_dataframes_respects_concurrency() -> None:
 
 
 def test_async_to_dataframes_polars() -> None:
-    """``as_polars`` works for the concurrent bulk fetch too."""
+    """This function checks that ``as_polars`` works for the concurrent bulk fetch too."""
 
     async def run() -> dict[str, pl.DataFrame]:
-        """Fetch one dataset as polars."""
+        """This function fetches one dataset as polars."""
         async with AsyncEurostat(client=mock_client()) as aes:
             return await aes.to_dataframes({"a": {"geo": "DE"}}, as_polars=True)
 
@@ -209,10 +209,10 @@ def test_async_to_dataframes_polars() -> None:
 
 
 def test_async_client_lifecycle() -> None:
-    """An owned client is created with the object and closed; a caller's is left open."""
+    """This function checks that an owned client is created with the object and closed; a caller's is left open."""
 
     async def run() -> tuple[httpx.AsyncClient, httpx.AsyncClient]:
-        """Open and close an owned and a caller-supplied client."""
+        """This function opens and closes an owned and a caller-supplied client."""
         owned = AsyncEurostat()
         client = owned.session
         assert owned.session is client
@@ -231,21 +231,21 @@ def test_async_client_lifecycle() -> None:
 
 
 class _HeaderSession(SequenceSession):
-    """A fake session that also records the headers of each request."""
+    """This class is a fake session that also records the headers of each request."""
 
     def __init__(self) -> None:
-        """Serve the default payload; start an empty header log."""
+        """This method serves the default payload; starts an empty header log."""
         super().__init__([(200, PAYLOAD, {})])
         self.sent: list[object] = []
 
     def get(self, url: str | bytes, **kwargs: Any) -> requests.Response:
-        """Record the request's headers, then serve the payload."""
+        """This method records the request's headers, then serves the payload."""
         self.sent.append(kwargs.get("headers"))
         return super().get(url, **kwargs)
 
 
 def test_user_agent_on_a_callers_session() -> None:
-    """A caller's User-Agent is kept; requests' own is replaced by the package's."""
+    """This function checks that a caller's User-Agent is kept; requests' own is replaced by the package's."""
     stock = _HeaderSession()
     Eurostat(session=stock).dataset_json("x")
     custom = _HeaderSession()
@@ -269,13 +269,13 @@ def test_user_agent_on_a_callers_session() -> None:
 def test_async_user_agent_on_a_callers_client(
     headers: dict[str, str], expected: str
 ) -> None:
-    """A caller's client keeps its User-Agent; httpx's own is replaced."""
+    """This function checks that a caller's client keeps its User-Agent; httpx's own is replaced."""
     calls: list[httpx.Request] = []
     client = mock_client(calls=calls)
     client.headers.update(headers)
 
     async def run() -> None:
-        """Fetch once through the caller's client."""
+        """This function fetches once through the caller's client."""
         async with AsyncEurostat(client=client) as aes:
             await aes.dataset_json("x")
         await client.aclose()
@@ -285,14 +285,14 @@ def test_async_user_agent_on_a_callers_client(
 
 
 def test_async_user_agent_argument() -> None:
-    """``user_agent`` is sent by the client the object creates."""
+    """This function checks that ``user_agent`` is sent by the client the object creates."""
     aes = AsyncEurostat(user_agent="custom-agent/3.0")
     assert aes.user_agent == "custom-agent/3.0"
     asyncio.run(aes.aclose())
 
 
 def test_repr() -> None:
-    """The repr names the endpoint, the language and the timeout."""
+    """This function checks that the repr names the endpoint, the language and the timeout."""
     assert repr(Eurostat(lang="fr", timeout=5)) == (
         f"Eurostat(base={BASE!r}, lang='fr', timeout=5)"
     )
@@ -302,7 +302,7 @@ def test_repr() -> None:
 
 
 def test_base_can_be_reassigned() -> None:
-    """Assigning ``base`` sends later requests to the new endpoint."""
+    """This function checks that assigning ``base`` sends later requests to the new endpoint."""
     es, session = make_client()
     es.base = COMEXT_BASE
     es.dataset_json("x")
@@ -311,7 +311,7 @@ def test_base_can_be_reassigned() -> None:
 
 
 def test_own_session_is_closed() -> None:
-    """A session the client made is closed with it; a caller's is not."""
+    """This function checks that a session the client made is closed with it; a caller's is not."""
     with Eurostat() as es:
         closed: list[bool] = []
         es.session.close = lambda: closed.append(True)  # type: ignore[method-assign]
@@ -325,19 +325,19 @@ def test_own_session_is_closed() -> None:
 
 
 def test_async_rejects_bad_concurrency() -> None:
-    """``max_concurrency`` must be positive."""
+    """This function checks that ``max_concurrency`` must be positive."""
     with pytest.raises(ValueError, match="max_concurrency"):
         AsyncEurostat(max_concurrency=0)
 
 
 def test_async_retries(monkeypatch: pytest.MonkeyPatch) -> None:
-    """429/5xx and transport errors are retried, then the last error surfaces."""
+    """This function checks that 429/5xx and transport errors are retried, then the last error surfaces."""
     sleeps: list[float] = []
 
     real_sleep = asyncio.sleep
 
     async def fake_sleep(delay: float) -> None:
-        """Record the delay instead of waiting it out."""
+        """This function records the delay instead of waiting it out."""
         sleeps.append(delay)
         await real_sleep(0)
 
@@ -362,7 +362,7 @@ def test_async_retries(monkeypatch: pytest.MonkeyPatch) -> None:
         raise httpx.ConnectError(msg, request=request)
 
     async def run(handler: Callable[[httpx.Request], httpx.Response]) -> dict[str, Any]:
-        """Fetch one payload through a client backed by ``handler``."""
+        """This function fetches one payload through a client backed by ``handler``."""
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         async with AsyncEurostat(client=client) as aes:
             return await aes.dataset_json("x")
@@ -371,7 +371,7 @@ def test_async_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     real_turn = http.AsyncThrottle.await_turn
 
     async def counted(self: http.AsyncThrottle) -> None:
-        """Count every wait on the throttle."""
+        """This function counts every wait on the throttle."""
         turns["n"] += 1
         await real_turn(self)
 
@@ -388,12 +388,12 @@ def test_async_retries(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _count_waits(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
-    """Count calls to the sync throttle's ``wait``; return the live counter."""
+    """This function counts calls to the sync throttle's ``wait``; returns the live counter."""
     waits = {"n": 0}
     real_wait = http.Throttle.wait
 
     def counted(self: http.Throttle) -> None:
-        """Count, then wait as usual."""
+        """This function counts, then waits as usual."""
         waits["n"] += 1
         real_wait(self)
 
@@ -402,7 +402,7 @@ def _count_waits(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
 
 
 def test_sync_retries_are_throttled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Sync retries wait on the throttle and honour ``Retry-After`` in full."""
+    """This function checks that sync retries wait on the throttle and honour ``Retry-After`` in full."""
     sleeps: list[float] = []
     monkeypatch.setattr(time, "sleep", sleeps.append)
     monkeypatch.setattr(http, "_jitter", lambda: 1.0)
@@ -422,7 +422,7 @@ def test_sync_retries_are_throttled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_rate_limit_defaults_and_ceiling() -> None:
-    """Both clients keep to one request per second and cannot go faster."""
+    """This function checks that both clients keep to one request per second and cannot go faster."""
     assert RATE_LIMIT.interval == pytest.approx(1.0)
     assert "no published limit" in RATE_LIMIT.source
     one = pytest.approx(1.0)
@@ -442,7 +442,7 @@ def test_rate_limit_defaults_and_ceiling() -> None:
 
 
 def test_throttle_spaces_requests(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Back-to-back requests are spaced by the limit's one second."""
+    """This function checks that back-to-back requests are spaced by the limit's one second."""
     monkeypatch.undo()  # the real shortfall, not the autouse stub
     monkeypatch.setattr(http, "_SHARED", {})
     sleeps: list[float] = []
@@ -455,7 +455,7 @@ def test_throttle_spaces_requests(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_every_sync_path_is_throttled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Data, dimensions, frames and update helpers all wait on the throttle."""
+    """This function checks that data, dimensions, frames and update helpers all wait on the throttle."""
     waits = _count_waits(monkeypatch)
     es, session = make_client()
     es.data("x")
@@ -466,7 +466,7 @@ def test_every_sync_path_is_throttled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_sync_polls_asynchronous_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An ASYNCHRONOUS_RESPONSE is asked again after the poll interval."""
+    """This function checks that an ASYNCHRONOUS_RESPONSE is asked again after the poll interval."""
     sleeps: list[float] = []
     monkeypatch.setattr(time, "sleep", sleeps.append)
     waits = _count_waits(monkeypatch)
@@ -495,12 +495,12 @@ def test_sync_polls_asynchronous_answer(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_async_polls_asynchronous_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The async client polls the same way and frees its slot meanwhile."""
+    """This function checks that the async client polls the same way and frees its slot meanwhile."""
     sleeps: list[float] = []
     real_sleep = asyncio.sleep
 
     async def fake_sleep(delay: float) -> None:
-        """Record the delay instead of waiting it out."""
+        """This function records the delay instead of waiting it out."""
         sleeps.append(delay)
         await real_sleep(0)
 
@@ -511,7 +511,7 @@ def test_async_polls_asynchronous_answer(monkeypatch: pytest.MonkeyPatch) -> Non
         return answers.pop(0) if len(answers) > 1 else answers[0]
 
     async def run(limit: float) -> dict[str, Any]:
-        """Fetch one payload."""
+        """This function fetches one payload."""
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         async with AsyncEurostat(
             client=client, async_poll_interval=20, async_timeout=limit
@@ -526,7 +526,7 @@ def test_async_polls_asynchronous_answer(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_bad_poll_settings() -> None:
-    """Polling settings are checked by both clients."""
+    """This function checks that polling settings are checked by both clients."""
     with pytest.raises(ValueError, match="async_poll_interval"):
         Eurostat(async_poll_interval=0)
     with pytest.raises(ValueError, match="async_timeout"):
@@ -538,7 +538,7 @@ def test_bad_poll_settings() -> None:
 
 
 def test_pending_warning_shapes() -> None:
-    """Only the ASYNCHRONOUS_RESPONSE warning counts as pending."""
+    """This function checks that only the ASYNCHRONOUS_RESPONSE warning counts as pending."""
     assert es_client._pending_warning(PENDING) is not None
     assert es_client._pending_warning(None) is None
     assert es_client._pending_warning({"warning": "x"}) is None
@@ -546,10 +546,10 @@ def test_pending_warning_shapes() -> None:
 
 
 def test_async_logs_like_sync(caplog: pytest.LogCaptureFixture) -> None:
-    """The async client logs the request and summary on the package logger."""
+    """This function checks that the async client logs the request and summary on the package logger."""
 
     async def run() -> None:
-        """Fetch rows and a frame."""
+        """This function fetches rows and a frame."""
         async with AsyncEurostat(client=mock_client()) as aes:
             await aes.data("x")
             await aes.to_dataframe("x")
@@ -565,7 +565,7 @@ def test_async_logs_like_sync(caplog: pytest.LogCaptureFixture) -> None:
 def test_empty_filter_list_raises(
     filters: dict[str, Any] | None, extra: dict[str, Any]
 ) -> None:
-    """An empty filter list raises instead of fetching every category."""
+    """This function checks that an empty filter list raises instead of fetching every category."""
     es, session = make_client()
     with pytest.raises(ValueError, match="empty filter list for 'geo'"):
         es.data("x", filters, **extra)
@@ -573,7 +573,7 @@ def test_empty_filter_list_raises(
 
 
 def test_comext_constructor() -> None:
-    """``comext()`` targets the Comext endpoint and keeps the other arguments."""
+    """This function checks that ``comext()`` targets the Comext endpoint and keeps the other arguments."""
     assert COMEXT_BASE == (
         "https://ec.europa.eu/eurostat/api/comext/dissemination/statistics/1.0/data"
     )
@@ -595,7 +595,7 @@ def test_comext_constructor() -> None:
     assert es.throttle._state is Eurostat().throttle._state
 
     class _Mine(Eurostat):
-        """A subclass, to check ``comext`` builds the class it is called on."""
+        """This class is a subclass, to check ``comext`` builds the class it is called on."""
 
     assert type(_Mine.comext(lang="de")) is _Mine
     aes = AsyncEurostat.comext(max_concurrency=2)
@@ -605,7 +605,7 @@ def test_comext_constructor() -> None:
 
 
 def test_comext_dataframes() -> None:
-    """Comext rows come out in both shapes; ``indicators`` is a dimension column."""
+    """This function checks that Comext rows come out in both shapes; ``indicators`` is a dimension column."""
     es, _ = comext_client()
     df = es.to_dataframe("DS-045409", COMEXT_FILTERS)
     assert len(df) == 6
@@ -620,11 +620,11 @@ def test_comext_dataframes() -> None:
 
 
 def test_comext_async() -> None:
-    """The async Comext client requests the Comext endpoint too."""
+    """This function checks that the async Comext client requests the Comext endpoint too."""
     calls: list[httpx.Request] = []
 
     async def run() -> pd.DataFrame:
-        """Fetch the Comext payload as a tidy frame."""
+        """This function fetches the Comext payload as a tidy frame."""
         client = mock_client(COMEXT_PAYLOAD, calls)
         async with AsyncEurostat.comext(client=client) as aes:
             return await aes.to_dataframe("DS-045409", COMEXT_FILTERS, tidy=True)

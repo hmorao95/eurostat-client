@@ -1,17 +1,17 @@
-"""Shared pytest fixtures: an instant throttle with a fresh history, and logger cleanup."""
+"""This module provides shared pytest fixtures: an instant throttle with a fresh history, and logger cleanup."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import logging
-from typing import TYPE_CHECKING
+import logging  # For resetting the package logger
+from typing import TYPE_CHECKING  # For imports needed only by the type checker
 
-import pytest
-from wrapkit import http
+import pytest  # For fixtures and monkeypatching
+from wrapkit import http  # For the throttle made instant
 
-from eurostat_client import cli as es_cli
+from eurostat_client import cli as es_cli  # For the CLI's handler flag
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator  # For the fixture's return type
 
 
 # wrapkit's fixtures: a fresh throttle history and a temporary daily ledger.
@@ -23,7 +23,7 @@ def _instant_throttle(
     monkeypatch: pytest.MonkeyPatch, wrapkit_fresh_throttles: None
 ) -> None:
     """
-    Never sleep in the throttle, and give each test a fresh request history.
+    This function makes the throttle never sleep, and gives each test a fresh request history.
 
     The throttle still runs (and records each request); only its one-second
     wait is skipped, so the tests stay fast. ``test_throttle_spaces_requests``
@@ -34,7 +34,7 @@ def _instant_throttle(
 
 @pytest.fixture(autouse=True)
 def _reset_package_logger() -> Iterator[None]:
-    """Undo any CLI logging setup a test made, so tests stay independent."""
+    """This function undoes any CLI logging setup a test made, so tests stay independent."""
     yield
     log = logging.getLogger("eurostat_client")
     for handler in list(log.handlers):

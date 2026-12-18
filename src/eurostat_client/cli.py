@@ -1,5 +1,5 @@
 """
-Command-line interface of :mod:`eurostat_client`, built with python-fire.
+This module provides the command-line interface of :mod:`eurostat_client`, built with python-fire.
 
 :class:`_Cli` maps each subcommand onto a :class:`~eurostat_client.Eurostat`
 method; :func:`main` runs it with one-line error messages, and :func:`cli` is
@@ -7,23 +7,27 @@ the target of the ``eurostat-client`` console script and of
 ``python -m eurostat_client``.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import io
-import json
-import sys
-import warnings  # Reports requested codes that have no observation.
-from typing import TYPE_CHECKING, Any, TextIO
+import io  # For rewrapping redirected output as UTF-8
+import json  # For printing rows and categories as JSON
+import sys  # For the standard streams
+import warnings  # For logging missing-code warnings
+from typing import TYPE_CHECKING, Any, TextIO  # For type hints
 
-import requests
-from wrapkit.cli import run
-from wrapkit.log import LOG_LEVELS, PlainFormatter, configure_logging
+import requests  # For catching request errors to report them cleanly
+from wrapkit.cli import run  # For running Fire with clean error reporting
+from wrapkit.log import (
+    LOG_LEVELS,  # For the log levels
+    PlainFormatter,  # For the plain log-file formatter
+    configure_logging,  # For the CLI's console and log-file handlers
+)
 
-from eurostat_client.client import Eurostat, _log
-from eurostat_client.exceptions import MissingCodesWarning
+from eurostat_client.client import Eurostat, _log  # For the default client and logger
+from eurostat_client.exceptions import MissingCodesWarning  # For logging missing codes
 
 if TYPE_CHECKING:
-    import pandas as pd
+    import pandas as pd  # For the DataFrame type
 
 
 # Levels accepted by the CLI's ``--log-level`` flag.
@@ -45,7 +49,7 @@ _PlainFormatter = PlainFormatter
 
 def _configure_logging(level: str = "WARNING", log_file: str | None = None) -> None:
     """
-    Attach the CLI's console (and optional file) handlers to the package logger.
+    This function attaches the CLI's console (and optional file) handlers to the package logger.
 
     Only the command line calls this; the library itself never configures
     logging. The console handler writes colored records to stderr, so stdout
@@ -74,7 +78,7 @@ def _configure_logging(level: str = "WARNING", log_file: str | None = None) -> N
 
 class _Cli:
     """
-    Command-line facade over :class:`Eurostat`, exposed through python-fire.
+    This class is the command-line facade over :class:`Eurostat`, exposed through python-fire.
 
     python-fire turns each method into a subcommand. Dimension filters and other
     query parameters are passed as flags (``--geo DE --freq Q``); a list of codes
@@ -93,7 +97,7 @@ class _Cli:
         comext: bool = False,
     ) -> None:
         """
-        Set up CLI logging and the default client.
+        This method sets up CLI logging and the default client.
 
         Tests replace ``_es`` with a stubbed client.
 
@@ -120,7 +124,7 @@ class _Cli:
         **params: Any,
     ) -> str:
         """
-        Print a dataset's observations as JSON (or, with ``--tidy``, a table).
+        This method prints a dataset's observations as JSON (or, with ``--tidy``, a table).
 
         Args:
             dataset (str): The Eurostat dataset code, e.g. ``iww_go_qnave``.
@@ -149,7 +153,7 @@ class _Cli:
 
     def dimensions(self, dataset: str, **params: Any) -> str:
         """
-        Print a dataset's dimensions with their number of categories.
+        This method prints a dataset's dimensions with their number of categories.
 
         Args:
             dataset (str): The Eurostat dataset code.
@@ -166,7 +170,7 @@ class _Cli:
 
     def categories(self, dataset: str, dimension: str, **params: Any) -> str:
         """
-        Print one dimension's ``code -> label`` map as JSON.
+        This method prints one dimension's ``code -> label`` map as JSON.
 
         Args:
             dataset (str): The Eurostat dataset code.
@@ -187,7 +191,7 @@ class _Cli:
 
     def raw(self, dataset: str, **params: Any) -> str:
         """
-        Print the raw JSON-stat payload.
+        This method prints the raw JSON-stat payload.
 
         Args:
             dataset (str): The Eurostat dataset code.
@@ -210,7 +214,7 @@ class _Cli:
         **params: Any,
     ) -> str:
         """
-        Write a dataset to a Parquet file and report where it went.
+        This method writes a dataset to a Parquet file and reports where it went.
 
         Args:
             path (str): Destination ``.parquet`` path.
@@ -237,7 +241,7 @@ class _Cli:
         **params: Any,
     ) -> str:
         """
-        Create or incrementally update a CSV extract and report the row count.
+        This method creates or incrementally updates a CSV extract and reports the row count.
 
         Args:
             path (str): The CSV to create or update.
@@ -268,7 +272,7 @@ def _cli_showwarning(  # ruff: ignore[too-many-arguments, too-many-positional-ar
     line: str | None = None,
 ) -> None:
     """
-    Show a warning on the command line.
+    This function shows a warning on the command line.
 
     A :class:`MissingCodesWarning` becomes a WARNING record of the package
     logger, so it reads like the CLI's other log lines (instead of quoting a
@@ -291,7 +295,7 @@ def _cli_showwarning(  # ruff: ignore[too-many-arguments, too-many-positional-ar
 
 def main() -> None:
     """
-    Run the Fire-generated command-line interface.
+    This function runs the Fire-generated command-line interface.
 
     For example::
 
@@ -332,7 +336,7 @@ def main() -> None:
 
 def _utf8_pipes() -> None:
     """
-    Write UTF-8 to stdout and stderr when they are pipes or files.
+    This function writes UTF-8 to stdout and stderr when they are pipes or files.
 
     On Windows, Python writes to a pipe or a file in the ANSI code page
     (cp1252), so non-ASCII labels such as ``Türkiye`` piped to another program or
@@ -348,7 +352,7 @@ def _utf8_pipes() -> None:
 
 def cli() -> None:
     """
-    Run the ``eurostat-client`` console script (and ``python -m eurostat_client``).
+    This function runs the ``eurostat-client`` console script (and ``python -m eurostat_client``).
 
     The console-script wrapper passes the entry point's return value to
     ``sys.exit``; this returns ``None``, so a successful command exits 0

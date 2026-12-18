@@ -1,5 +1,5 @@
 """
-Synthetic JSON-stat payloads and fake HTTP sessions for the tests.
+This module provides synthetic JSON-stat payloads and fake HTTP sessions for the tests.
 
 :class:`FakeSession` serves a tiny synthetic JSON-stat payload, so every code
 path below :meth:`Eurostat.dataset_json` runs for real; :func:`mock_client`
@@ -7,23 +7,23 @@ does the same for the async client over ``httpx``. The payloads are made up in
 Eurostat's layout.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any  # For type hints
 
-import httpx
-import requests
+import httpx  # For mock async transports and responses
+import requests  # For the fake session and response types
 
 from eurostat_client import (
-    BASE,
-    Eurostat,
+    BASE,  # For the API base URL
+    Eurostat,  # For the client the fakes build
 )
-from eurostat_client import cli as es_cli
+from eurostat_client import cli as es_cli  # For the CLI facade
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable  # For the handler type
 
-    import pytest
+    import pytest  # For the monkeypatch type
 
 # A tiny synthetic JSON-stat payload: 2 geos x 2 years, two observations.
 #   flat 0 -> (DE, 2020) = 10 ;  flat 3 -> (FR, 2021) = 40
@@ -58,10 +58,10 @@ PENDING = {
 
 
 class FakeResponse(requests.Response):
-    """A :class:`requests.Response` that serves a canned JSON payload."""
+    """This class is a :class:`requests.Response` that serves a canned JSON payload."""
 
     def __init__(self, payload: dict[str, Any], status: int = 200) -> None:
-        """Store the payload to return and the HTTP status."""
+        """This method stores the payload to return and the HTTP status."""
         super().__init__()
         self._payload = payload
         self.status_code = status
@@ -69,40 +69,40 @@ class FakeResponse(requests.Response):
         self.url = BASE
 
     def json(self, **kwargs: Any) -> dict[str, Any]:
-        """Return the canned payload."""
+        """This method returns the canned payload."""
         return self._payload
 
 
 class FakeSession(requests.Session):
-    """A session whose ``get`` records the call and returns a canned response."""
+    """This class is a session whose ``get`` records the call and returns a canned response."""
 
     def __init__(
         self, payload: dict[str, Any] | None = None, status: int = 200
     ) -> None:
-        """Store the response to serve and start an empty call log."""
+        """This method stores the response to serve and starts an empty call log."""
         super().__init__()
         self.payload = PAYLOAD if payload is None else payload
         self.status = status
         self.calls: list[tuple[str, dict[str, Any], float]] = []
 
     def get(self, url: str | bytes, **kwargs: Any) -> requests.Response:
-        """Record the request and return the canned response."""
+        """This method records the request and returns the canned response."""
         self.calls.append((str(url), kwargs["params"], kwargs["timeout"]))
         return FakeResponse(self.payload, self.status)
 
 
 class SequenceSession(FakeSession):
-    """A fake session that serves a list of ``(status, payload, headers)``."""
+    """This class is a fake session that serves a list of ``(status, payload, headers)``."""
 
     def __init__(
         self, answers: list[tuple[int, dict[str, Any], dict[str, str]]]
     ) -> None:
-        """Store the answers, served in order (the last one repeats)."""
+        """This method stores the answers, served in order (the last one repeats)."""
         super().__init__()
         self.answers = answers
 
     def get(self, url: str | bytes, **kwargs: Any) -> requests.Response:
-        """Record the request and serve the next answer."""
+        """This method records the request and serves the next answer."""
         self.calls.append((str(url), kwargs["params"], kwargs["timeout"]))
         status, payload, headers = self.answers[
             min(len(self.calls), len(self.answers)) - 1
@@ -115,7 +115,7 @@ class SequenceSession(FakeSession):
 def make_client(
     payload: dict[str, Any] | None = None, status: int = 200
 ) -> tuple[Eurostat, FakeSession]:
-    """Return a client wired to a fake session, and the session."""
+    """This function returns a client wired to a fake session, and the session."""
     session = FakeSession(payload, status)
     return Eurostat(base=BASE + "/", session=session, timeout=5, lang="fr"), session
 
@@ -124,7 +124,7 @@ def serve_cli(
     monkeypatch: pytest.MonkeyPatch, session: Callable[[], requests.Session]
 ) -> None:
     """
-    Make the clients the CLI builds send through a fake session.
+    This function makes the clients the CLI builds send through a fake session.
 
     Args:
         monkeypatch (pytest.MonkeyPatch): Replaces ``Eurostat`` in the CLI.
@@ -133,10 +133,10 @@ def serve_cli(
     """
 
     class _Faked(Eurostat):
-        """``Eurostat`` with a fake session unless one is given."""
+        """This class is ``Eurostat`` with a fake session unless one is given."""
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            """Build the client on ``session()``."""
+            """This method builds the client on ``session()``."""
             kwargs.setdefault("session", session())
             super().__init__(*args, **kwargs)
 
@@ -144,7 +144,7 @@ def serve_cli(
 
 
 def make_cli() -> tuple[es_cli._Cli, FakeSession]:
-    """Return a CLI facade wired to a fake session, and the session."""
+    """This function returns a CLI facade wired to a fake session, and the session."""
     cli = es_cli._Cli()
     cli._es, session = make_client()
     return cli, session
@@ -178,7 +178,7 @@ TIDY_COLUMNS = ["date", "freq", "geo", "value", "unit"]
 
 
 def revised(payload: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of ``payload`` with one value revised and one added."""
+    """This function returns a copy of ``payload`` with one value revised and one added."""
     values = dict(payload["value"])
     values["0"] = 1.6  # revised (PCH, DE, Q1)
     values["2"] = 3  # new (PCH, FR, Q1)
@@ -202,7 +202,7 @@ def mock_client(
     payload: dict[str, Any] | None = None,
     calls: list[httpx.Request] | None = None,
 ) -> httpx.AsyncClient:
-    """Return an ``httpx.AsyncClient`` that serves ``payload`` for any request."""
+    """This function returns an ``httpx.AsyncClient`` that serves ``payload`` for any request."""
     body = PAYLOAD if payload is None else payload
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -269,7 +269,7 @@ COMEXT_TIDY_COLUMNS = [
 def comext_client(
     payload: dict[str, Any] | None = None,
 ) -> tuple[Eurostat, FakeSession]:
-    """Return a Comext client wired to a fake session, and the session."""
+    """This function returns a Comext client wired to a fake session, and the session."""
     session = FakeSession(COMEXT_PAYLOAD if payload is None else payload)
     return Eurostat.comext(session=session, timeout=5), session
 
