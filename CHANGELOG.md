@@ -7,9 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- `Eurostat.update_extract(path, dataset, filters, **kwargs)` updates a CSV
+  extract like `update_csv` and returns wrapkit's `UpdateResult`: the changed
+  rows, the counts of new and revised rows, the row total and `summary()`.
+  `None` when the pull had no observations.
+
 ### Changed
 
-- Require wrapkit 0.11 (`wrapkit>=0.11,<0.12`). Nothing changes for users of this package: 0.11 adds a shared update engine (`wrapkit.incremental.update_frame`) that a later release may use.
+- `update_csv` runs on wrapkit's shared update, `update_frame`, instead of
+  this package's own copy. What it adds, keeps and returns is unchanged, but:
+  - the CSV is written through `wrapkit.io.write_frame`, so the same extract
+    has the same bytes on every run and operating system (`\n` line endings),
+    and it is sorted by the key with the date last from the first run on (the
+    first run used to keep the fetch order);
+  - a stored file of another shape (labels switched on or off, the tidy shape
+    against the default one) raises `wrapkit.incremental.SchemaChangeError`
+    instead of being merged; a `flag` column appearing or disappearing is
+    still a revision;
+  - the CLI's `update-csv` prints wrapkit's status line (`Created x.csv with 5
+    rows`, `x.csv is up to date (5 rows)`, `Added 1 new and 1 revised rows ->
+    x.csv (6 rows)`) instead of `Wrote N new/revised rows -> x.csv`.
+- Require wrapkit 0.11 (`wrapkit>=0.11,<0.12`), for `update_frame`.
 - Require wrapkit 0.10 (`wrapkit>=0.10,<0.11`). Every answer the client receives is now recorded with its time and hashes, the client can record and replay snapshots, and files written through `wrapkit.io.write_frame` are now the same bytes on every run and OS (CSV with `\n` line endings).
 - Every import carries a comment on what the module uses it for, and every
   docstring summary starts with "This module", "This class", "This method" or

@@ -97,6 +97,7 @@ if TYPE_CHECKING:
     import httpx  # For the async client and its responses
     import pandas as pd  # For the DataFrame type
     import polars as pl  # For the polars return type
+    from wrapkit.incremental import UpdateResult  # For update_extract's outcome
 
 
 BASE = "https://ec.europa.eu/eurostat/api/dissemination/statistics/1.0/data"
@@ -837,7 +838,10 @@ class Eurostat(_EurostatBase, BaseClient):
         ones, and rows no longer in the fresh pull (e.g. outside a moving
         ``sinceTimePeriod`` window) are kept. If nothing changed, or the fresh
         pull has no observations, the file is left untouched (and not created
-        on a first run).
+        on a first run). The file is written through wrapkit, so the same
+        extract has the same bytes on every run. Use the same ``tidy`` and
+        ``include_labels`` settings on every run: a file of another shape
+        raises ``wrapkit.incremental.SchemaChangeError``.
 
         Args:
             path (str | Path): The CSV to create or update in place.
@@ -850,9 +854,33 @@ class Eurostat(_EurostatBase, BaseClient):
             pd.DataFrame: The rows that were added or revised; empty when the
             file was already up to date.
         """
-        path = Path(path)
         fresh = self._frame(dataset, filters, **kwargs)
-        return _update_csv(path, fresh)
+        result = _update_csv(Path(path), fresh)
+        return fresh if result is None else result.changes
+
+    def update_extract(
+        self,
+        path: str | Path,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> UpdateResult | None:
+        """
+        This method updates a CSV extract like :meth:`update_csv` and returns the whole outcome.
+
+        Args:
+            path (str | Path): The CSV to create or update in place.
+            dataset (str): The Eurostat dataset code.
+            filters (dict[str, Any] | None): Dimension filters.
+            **kwargs (Any): Forwarded to :meth:`to_dataframe`.
+
+        Returns:
+            UpdateResult | None: wrapkit's outcome (the changed rows, the
+            ``new``, ``revised`` and ``rows`` counts, and ``summary()``, the
+            status line); ``None`` when the pull was empty and the file was
+            left as it is.
+        """
+        return _update_csv(Path(path), self._frame(dataset, filters, **kwargs))
 
 
 def _query(

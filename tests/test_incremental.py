@@ -7,6 +7,7 @@ from pathlib import Path  # For the temporary output paths
 
 import pandas as pd  # For building and reading back DataFrames
 import pytest  # For parametrising and log capture
+from wrapkit.incremental import SchemaChangeError  # For the shape-change error
 
 from eurostat_client import incremental  # For the incremental helpers
 from fakes import (
@@ -180,8 +181,8 @@ def test_csv_round_trip_keeps_text_codes(tmp_path: Path) -> None:
     path = tmp_path / "x.csv"
     es.update_csv(path, "x", include_labels=False)
     prior = incremental._read_existing(path, es.to_dataframe("x", include_labels=False))
-    assert prior["geo"].tolist() == ["NA", "01"]
-    assert prior["value"].tolist() == [1, 2]
+    # The file is sorted by key; the codes stay text and keep their values.
+    assert dict(zip(prior["geo"], prior["value"], strict=True)) == {"NA": 1, "01": 2}
     assert es.update_csv(path, "x", include_labels=False).empty
 
 
@@ -190,3 +191,28 @@ def test_select_new_other_shape_is_all_new() -> None:
     fresh = pd.DataFrame({"geo": ["DE"], "value": [1.0]})
     other = pd.DataFrame({"country": ["DE"], "value": [1.0]})
     assert len(incremental._select_new(fresh, other, ["geo"])) == 1
+
+
+def test_update_csv_flags_appearing_are_revisions(tmp_path: Path) -> None:
+    """This function checks that a flag column first appearing is merged, not refused."""
+    es, session = make_client({**PAYLOAD_UNITS, "status": {}})
+    path = tmp_path / "x.csv"
+    es.update_csv(path, "x")
+    assert "flag" not in pd.read_csv(path).columns
+    session.payload = PAYLOAD_UNITS
+    changed = es.update_csv(path, "x")
+    assert changed["geo"].tolist() == ["DE"]
+    assert pd.read_csv(path)["flag"].notna().sum() == 1
+
+
+def test_update_csv_refuses_another_shape(tmp_path: Path) -> None:
+    """This function checks that switching labels or the tidy shape raises instead of mixing rows."""
+    es, _ = make_client(PAYLOAD_UNITS)
+    path = tmp_path / "x.csv"
+    es.update_csv(path, "x")
+    written = path.read_bytes()
+    with pytest.raises(SchemaChangeError, match="lack"):
+        es.update_csv(path, "x", include_labels=False)
+    with pytest.raises(SchemaChangeError):
+        es.update_csv(path, "x", tidy=True)
+    assert path.read_bytes() == written

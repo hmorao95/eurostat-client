@@ -1,14 +1,15 @@
 """
 This module provides helpers for incremental updates of a stored extract; no HTTP.
 
-:meth:`eurostat_client.Eurostat.update_csv` and
-:meth:`eurostat_client.Eurostat.new_observations` use them to find the key
-columns, read a stored CSV back, pick the new and revised rows and write the
-merged file.
+:meth:`eurostat_client.Eurostat.new_observations` uses them to find the key
+columns, read a stored CSV back and pick the new and revised rows.
+:meth:`eurostat_client.Eurostat.update_csv` hands the update itself to
+wrapkit's ``update_frame``, which also writes the file with reproducible bytes.
 """
 
 from __future__ import annotations  # For postponed evaluation of annotations
 
+from dataclasses import replace  # For dropping added columns from a result
 from pathlib import Path  # For the CSV and Parquet paths
 from typing import TYPE_CHECKING  # For imports needed only by the type checker
 
@@ -24,6 +25,7 @@ _log = package_logger("eurostat_client")
 
 if TYPE_CHECKING:
     import pandas as pd  # For the DataFrame and Series types
+    from wrapkit.incremental import UpdateResult  # For the update's outcome
 
 
 # --------------------------------------------------------------------------- #
@@ -195,71 +197,101 @@ def _select_new(
     return fresh[selected].reset_index(drop=True)
 
 
-def _upsert(
-    existing: pd.DataFrame, fresh: pd.DataFrame, key_cols: list[str]
-) -> pd.DataFrame:
+def _stored_columns(path: Path) -> list[str]:
     """
-    This function merges a fresh pull into a prior extract, fresh rows winning on a key clash.
-
-    History absent from ``fresh`` is kept. The result is sorted by the key
-    (with ``date`` last, so each series reads in time order).
+    This function returns the column names of a stored CSV, without reading its rows.
 
     Args:
-        existing (pd.DataFrame): The prior extract.
-        fresh (pd.DataFrame): The freshly fetched frame.
-        key_cols (list[str]): The identifying columns.
+        path (Path): The CSV.
 
     Returns:
-        pd.DataFrame: The combined extract.
+        list[str]: The header's columns; empty for a missing or zero-byte file
+        and for one without any columns (only blank lines).
     """
-    import pandas as pd  # For merging rows, imported only when used
+    import pandas as pd  # For reading the header, imported only when used
 
-    frames = [f for f in (existing, fresh) if not f.empty]
-    combined = pd.concat(frames, ignore_index=True)
-    keys = pd.DataFrame({c: _key_strings(combined[c]) for c in key_cols})
-    keep = ~keys.duplicated(subset=key_cols, keep="last").to_numpy(dtype=bool)
-    combined, keys = combined[keep], keys[keep]
-    # Sort on the text keys: a column can mix the CSV's text and fresh numbers.
-    order = [c for c in key_cols if c != "date"] + [c for c in key_cols if c == "date"]
-    index = keys.sort_values(order, kind="stable").index
-    return combined.loc[index].reset_index(drop=True)
+    if not path.exists() or path.stat().st_size == 0:
+        return []
+    try:
+        return [str(c) for c in pd.read_csv(path, nrows=0, dtype=str).columns]
+    except pd.errors.EmptyDataError:
+        return []
 
 
-def _update_csv(path: Path, fresh: pd.DataFrame) -> pd.DataFrame:
+def _update_csv(path: Path, fresh: pd.DataFrame) -> UpdateResult | None:
     """
-    This function creates or upserts a CSV extract from a fresh pull (see ``update_csv``).
+    This function creates or upserts a CSV extract from a fresh pull with wrapkit's ``update_frame``.
+
+    A row is keyed by :func:`_key_columns` and revised when ``value`` or
+    ``flag`` changed (labels never count); rows are sorted by the key with
+    ``date`` last, so each series reads in time order, and the file is written
+    with the same bytes on every run. Two Eurostat cases are handled first:
+    a stored file without any columns (the blank line an empty first pull
+    used to write) is no extract, and a measure column the fresh pull lacks
+    but the file holds (``flag`` disappears once no observation is flagged)
+    is added as missing, so the unflagged rows count as revised. A measure
+    column appearing is allowed; any other change of columns (another shape,
+    labels switched on or off) raises ``wrapkit.incremental.SchemaChangeError``.
 
     Args:
         path (Path): The CSV to create or update.
         fresh (pd.DataFrame): The freshly fetched frame.
 
     Returns:
-        pd.DataFrame: The new or revised rows (all of ``fresh`` on the first
-        run); empty when the file was already up to date or the pull was empty.
+        UpdateResult | None: The outcome, its ``changes`` in the fetched
+        columns; ``None`` when the pull was empty and the file was left as it
+        is (and not created on a first run).
     """
+    import pandas as pd  # For the added measure columns, imported only when used
+    from wrapkit.incremental import (
+        update_frame,
+    )  # For the shared update, imports pandas
+
     # An empty pull adds nothing: leave the file as it is (or unwritten, so a
     # first run does not store an extract without rows).
     if fresh.empty:
         _log.info("The fresh pull is empty; %s left as it is", path)
-        return fresh
-    # First run: nothing on disk yet (or an empty file), so write the whole
-    # extract.
-    if not path.exists() or path.stat().st_size == 0:
-        fresh.to_csv(path, index=False)
-        _log.info("Created %s with %d rows", path, len(fresh))
-        return fresh
-    existing = _read_existing(path, fresh)
-    key_cols = _key_columns(fresh)
-    changed = _select_new(fresh, existing, key_cols)
-    if changed.empty:
-        _log.info("%s is already up to date", path)
-        return changed
-    combined = _upsert(existing, fresh, key_cols)
-    combined.to_csv(path, index=False)
-    _log.info(
-        "Upserted %d new/revised rows into %s (%d rows total)",
-        len(changed),
-        path,
-        len(combined),
+        return None
+    stored = _stored_columns(path)
+    if not stored and path.exists() and path.stat().st_size:
+        # Only blank lines: no extract, and wrapkit reads a zero-byte file as
+        # a first run.
+        path.write_bytes(b"")
+    lost = [c for c in _MEASURE_COLUMNS if c in stored and c not in fresh.columns]
+    full = fresh.assign(
+        **{c: pd.Series(None, index=fresh.index, dtype=object) for c in lost}
     )
-    return changed
+    gained = bool(stored) and any(
+        c in fresh.columns and c not in stored for c in _MEASURE_COLUMNS
+    )
+    key_cols = _key_columns(fresh)
+    dates = [c for c in key_cols if c == "date"]
+    numbers = [
+        c
+        for c in fresh.columns
+        if c not in dates and pd.api.types.is_numeric_dtype(fresh[c])
+    ]
+    result = update_frame(
+        path,
+        full,
+        key_cols,
+        [c for c in key_cols if c not in dates] + dates,
+        value_cols=list(_MEASURE_COLUMNS),
+        number_cols=numbers,
+        date_cols=dates,
+        allow_schema_change=gained,
+    )
+    if result.created:
+        _log.info("Created %s with %d rows", path, result.rows)
+    elif not result.written:
+        _log.info("%s is already up to date", path)
+    else:
+        _log.info(
+            "Upserted %d new/revised rows into %s (%d rows total)",
+            len(result.changes),
+            path,
+            result.rows,
+        )
+    if lost:
+        result = replace(result, changes=result.changes.drop(columns=lost))
+    return result

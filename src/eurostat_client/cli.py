@@ -251,12 +251,15 @@ class _Cli:
             **params (Any): Dimension filters and query parameters.
 
         Returns:
-            str: A status line with the number of rows added or revised.
+            str: wrapkit's status line, such as ``Added 1 new and 2 revised
+            rows -> x.csv (6 rows)``.
         """
-        changed = self._es.update_csv(
+        result = self._es.update_extract(
             str(path), dataset, None, tidy=tidy, include_labels=labels, **params
         )
-        return f"Wrote {len(changed):,} new/revised rows -> {path}"
+        if result is None:
+            return f"The pull returned no observations; {path} left as it is"
+        return result.summary()
 
 
 # Python's own warning printer, which the CLI keeps for every other warning.
