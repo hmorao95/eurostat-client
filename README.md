@@ -242,7 +242,12 @@ pl_df = es.to_dataframe("sts_inpr_m", {"geo": "DE"}, tidy=True, as_polars=True)
 later runs fetch the dataset again, append new observations, overwrite revised
 values and flags, keep history that is no longer in the fresh pull (for example
 outside a moving `sinceTimePeriod`), and return only the new or revised rows. If
-nothing changed the file is left untouched.
+nothing changed the file is left untouched. The update is wrapkit's
+`update_frame`, so the same extract has the same bytes on every run, sorted by
+the key with the date last. Use the same `tidy` and `include_labels` settings on
+every run: a file of another shape raises `wrapkit.incremental.SchemaChangeError`
+instead of mixing rows. `update_extract` updates the same way and returns
+wrapkit's `UpdateResult` (the counts of new and revised rows, and `summary()`).
 
 ```python
 changed = es.update_csv("inpr_de.csv", "sts_inpr_m", {"geo": "DE", "nace_r2": "C"})
@@ -351,6 +356,8 @@ uv run python -m eurostat_client --help
 `dimensions` prints one line per dimension. `to-parquet` and `update-csv` take
 the output path first, then the dataset and the same filters as `data`, plus
 `--tidy` and `--labels=False`.
+`update-csv` prints a status line such as
+`Added 1 new and 2 revised rows -> inpr.csv (412 rows)`.
 Pass `--lang fr` before the subcommand for French labels, and `--comext`
 (before or after it) to query Comext. A `MissingCodesWarning` is printed as a
 `WARNING` log line on stderr.

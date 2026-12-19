@@ -21,12 +21,14 @@ from eurostat_client import (
 from eurostat_client import cli as es_cli  # For the CLI facade and entry points
 from fakes import (
     COMEXT_PAYLOAD,  # For the Comext answer
+    EMPTY_PAYLOAD,  # For an answer without observations
     PAYLOAD,  # For the dataset answer
     PAYLOAD_UNITS,  # For the answer with units
     TIDY_COLUMNS,  # For the expected tidy columns
     FakeSession,  # For the fake session
     make_cli,  # For a CLI on the fake API
     make_client,  # For a client on the fake API
+    revised,  # For an answer with revised values
     serve_cli,  # For serving the fake API to the CLI
 )
 
@@ -186,10 +188,10 @@ def test_cli_tidy_and_writers(tmp_path: Path) -> None:
 
     csv = tmp_path / "x.csv"
     msg = fire.Fire(cli, command=["update-csv", str(csv), "x", "--labels=False"])
-    assert msg == f"Wrote 5 new/revised rows -> {csv}"
+    assert msg == f"Created {csv} with 5 rows"
     assert "geo_label" not in pd.read_csv(csv).columns
     msg = fire.Fire(cli, command=["update-csv", str(csv), "x", "--labels=False"])
-    assert msg.startswith("Wrote 0 new/revised rows")
+    assert msg == f"{csv} is up to date (5 rows)"
 
 
 def test_main_bare_labels_flag_keeps_dataset(
@@ -305,3 +307,17 @@ def test_cli_runs_main_and_returns_none(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(es_cli, "main", lambda: calls.append("main"))
     es_cli.cli()
     assert calls == ["pipes", "main"]
+
+
+def test_cli_update_csv_status_lines(tmp_path: Path) -> None:
+    """This function checks the update-csv status line for a revision and for an empty pull."""
+    cli = es_cli._Cli()
+    cli._es, session = make_client(PAYLOAD_UNITS)
+    csv = tmp_path / "x.csv"
+    fire.Fire(cli, command=["update-csv", str(csv), "x"])
+    session.payload = revised(PAYLOAD_UNITS)
+    msg = fire.Fire(cli, command=["update-csv", str(csv), "x"])
+    assert msg == f"Added 1 new and 1 revised rows -> {csv} (6 rows)"
+    session.payload = EMPTY_PAYLOAD
+    msg = fire.Fire(cli, command=["update-csv", str(csv), "x"])
+    assert msg == f"The pull returned no observations; {csv} left as it is"
