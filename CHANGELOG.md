@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-19
+
 ### Added
 
 - `Eurostat.update_extract(path, dataset, filters, **kwargs)` updates a CSV
@@ -360,7 +362,8 @@ installable, typed package with a command-line interface, tests and CI.
 
 - `requirements.txt` (replaced by `pyproject.toml` and `uv.lock`).
 
-[Unreleased]: https://github.com/hmorao95/eurostat-client/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/hmorao95/eurostat-client/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/hmorao95/eurostat-client/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/hmorao95/eurostat-client/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/hmorao95/eurostat-client/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/hmorao95/eurostat-client/compare/v0.2.4...v0.3.0
