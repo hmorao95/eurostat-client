@@ -331,7 +331,7 @@ class _EurostatBase:
         del body
         self.logger.debug("%s %s %s", method, label, dict(pairs))
 
-    def _check(self, resp: requests.Response | httpx.Response, label: str) -> None:  # ruff: ignore[no-self-use] - a wrapkit hook
+    def _check(self, resp: requests.Response | httpx.Response, label: str) -> None:  # ruff: ignore[unused-self] - a wrapkit hook
         """
         This method accepts every answer: ``dataset_json`` reads it.
 
@@ -383,7 +383,7 @@ class Eurostat(_EurostatBase, BaseClient):
     # below the class definition of :class:`AsyncEurostat`).
     AsyncAPI: ClassVar[type[AsyncEurostat]]
 
-    def __init__(  # ruff: ignore[too-many-arguments] - keyword-only rate and polling knobs
+    def __init__(  # ruff: ignore[too-many-parameters] - keyword-only rate and polling knobs
         self,
         base: str = BASE,
         session: requests.Session | None = None,
@@ -418,7 +418,7 @@ class Eurostat(_EurostatBase, BaseClient):
             wrapkit.http.RateLimitError: If ``requests_per_second`` is faster
                 than :data:`RATE_LIMIT`.
             ValueError: If the polling settings are not positive.
-        """  # ruff: ignore[docstring-extraneous-exception] - raised by wrapkit.http.Throttle and _check_poll_args
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit.http.Throttle and _check_poll_args
         _check_poll_args(async_poll_interval, async_timeout)
         self.lang = lang
         super().__init__(
@@ -964,7 +964,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
             before raising :class:`ExtractionPendingError`.
     """
 
-    def __init__(  # ruff: ignore[too-many-arguments] - mirrors Eurostat's constructor plus keyword-only async knobs
+    def __init__(  # ruff: ignore[too-many-parameters] - mirrors Eurostat's constructor plus keyword-only async knobs
         self,
         base: str = BASE,
         client: httpx.AsyncClient | None = None,
@@ -1000,7 +1000,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
                 settings are not positive.
             wrapkit.http.RateLimitError: If ``requests_per_second`` is faster
                 than :data:`RATE_LIMIT`.
-        """  # ruff: ignore[docstring-extraneous-exception] - RateLimitError is raised by wrapkit.http.AsyncThrottle
+        """  # ruff: ignore[extraneous-docstring-exception] - RateLimitError is raised by wrapkit.http.AsyncThrottle
         if max_concurrency < 1:
             msg = f"max_concurrency must be at least 1, got {max_concurrency}."
             raise ValueError(msg)

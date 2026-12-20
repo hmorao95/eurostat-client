@@ -266,7 +266,7 @@ class _Cli:
 _SHOW_WARNING = warnings.showwarning
 
 
-def _cli_showwarning(  # ruff: ignore[too-many-arguments, too-many-positional-arguments] - the signature of warnings.showwarning
+def _cli_showwarning(  # ruff: ignore[too-many-parameters, too-many-positional-parameters] - the signature of warnings.showwarning
     message: Warning | str,
     category: type[Warning],
     filename: str,
