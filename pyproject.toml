@@ -203,7 +203,7 @@ select = [
     "relative-imports", # ban relative imports
 ]
 ignore = [
-    "multi-line-summary-first-line",    # multi-line docstring summary starts on the second line (house style)
+    "multiline-docstring-summary-on-separate-line",    # multi-line docstring summary starts on the second line (house style)
     "import-outside-top-level", # pandas (optional) and wrapkit.frames (imports pandas) are imported lazily on purpose
     "missing-trailing-comma",  # conflicts with ruff-format
     "single-line-implicit-string-concatenation",  # conflicts with ruff-format
