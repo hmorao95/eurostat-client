@@ -76,13 +76,42 @@ def _configure_logging(level: str = "WARNING", log_file: str | None = None) -> N
     configure_logging(_log, name, log_file, flag=_CLI_HANDLER_FLAG)
 
 
+def _code_lists(params: dict[str, Any]) -> dict[str, Any]:
+    """
+    This function splits the code lists that Fire passed on as one text.
+
+    Fire reads ``[DE,FR]`` as a Python list with bare words allowed. A list
+    holding a code that is not valid Python, such as ``[01012100,01012910]``
+    (leading zeros) or ``[Y15-24,Y15-64]`` (hyphens), arrives as text. It is
+    split at its commas, which Eurostat's codes do not contain, and every
+    code stays text.
+
+    Args:
+        params (dict[str, Any]): The filters and query parameters from Fire.
+
+    Returns:
+        dict[str, Any]: The same parameters, with such texts as lists.
+    """
+
+    def split(value: object) -> object:
+        if not (
+            isinstance(value, str) and value.startswith("[") and value.endswith("]")
+        ):
+            return value
+        codes = (code.strip().strip("'\"") for code in value[1:-1].split(","))
+        return [code for code in codes if code]
+
+    return {name: split(value) for name, value in params.items()}
+
+
 class _Cli:
     """
     This class is the command-line facade over :class:`Eurostat`, exposed through python-fire.
 
     python-fire turns each method into a subcommand. Dimension filters and other
     query parameters are passed as flags (``--geo DE --freq Q``); a list of codes
-    is written as ``--geo '[DE,FR]'``. Methods return JSON or plain text.
+    is written as ``--geo '[DE,FR]'``, each code as Eurostat spells it
+    (``--product '[01012100,01012910]'``). Methods return JSON or plain text.
 
     The constructor's parameters become global flags, accepted with any
     command: ``--lang``, ``--log-level``, ``--log-file`` and ``--comext``.
@@ -141,12 +170,14 @@ class _Cli:
         if tidy:
             # Annotated: with **params mypy cannot pick the as_polars overload.
             frame: pd.DataFrame = self._es.to_dataframe(
-                dataset, None, tidy=True, **params
+                dataset, None, tidy=True, **_code_lists(params)
             )
             if limit is not None:
                 frame = frame.head(limit)
             return frame.to_string(index=False)
-        rows = self._es.data(dataset, None, include_labels=labels, **params)
+        rows = self._es.data(
+            dataset, None, include_labels=labels, **_code_lists(params)
+        )
         if limit is not None:
             rows = rows[:limit]
         return json.dumps(rows, indent=2, ensure_ascii=False)
@@ -162,7 +193,7 @@ class _Cli:
         Returns:
             str: One line per dimension: ``id (label): N categories``.
         """
-        dims = self._es.dimensions(dataset, None, **params)
+        dims = self._es.dimensions(dataset, None, **_code_lists(params))
         return "\n".join(
             f"{dim} ({meta['label']}): {len(meta['categories'])} categories"
             for dim, meta in dims.items()
@@ -183,7 +214,7 @@ class _Cli:
         Raises:
             ValueError: If the dataset has no such dimension.
         """
-        dims = self._es.dimensions(dataset, None, **params)
+        dims = self._es.dimensions(dataset, None, **_code_lists(params))
         if dimension not in dims:
             msg = f"unknown dimension {dimension!r}; available: {', '.join(dims)}"
             raise ValueError(msg)
@@ -201,7 +232,9 @@ class _Cli:
             str: The payload as JSON.
         """
         return json.dumps(
-            self._es.dataset_json(dataset, None, **params), indent=2, ensure_ascii=False
+            self._es.dataset_json(dataset, None, **_code_lists(params)),
+            indent=2,
+            ensure_ascii=False,
         )
 
     def to_parquet(
@@ -227,7 +260,12 @@ class _Cli:
             str: A status line naming the file written.
         """
         written = self._es.to_parquet(
-            str(path), dataset, None, tidy=tidy, include_labels=labels, **params
+            str(path),
+            dataset,
+            None,
+            tidy=tidy,
+            include_labels=labels,
+            **_code_lists(params),
         )
         return f"Wrote {written}"
 
@@ -255,7 +293,12 @@ class _Cli:
             rows -> x.csv (6 rows)``.
         """
         result = self._es.update_extract(
-            str(path), dataset, None, tidy=tidy, include_labels=labels, **params
+            str(path),
+            dataset,
+            None,
+            tidy=tidy,
+            include_labels=labels,
+            **_code_lists(params),
         )
         if result is None:
             return f"The pull returned no observations; {path} left as it is"

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- On the command line, a list of codes such as
+  `--product '[01012100,01012910]'` or `--age '[Y15-24,Y15-64]'` is sent as
+  separate codes. A list that held a code with a leading zero or a hyphen was
+  sent as one literal code, so the command printed `[]` with a warning that
+  named it. The Python functions were not affected.
+
 ## [0.5.0] - 2026-12-19
 
 ### Added

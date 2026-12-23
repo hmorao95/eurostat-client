@@ -43,6 +43,48 @@ def test_cli_data() -> None:
     assert session.calls[0][1]["geo"] == "DE"
 
 
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        ("[01012100,01012910]", ["01012100", "01012910"]),
+        ("[27101999, 01012100]", ["27101999", "01012100"]),
+        ("[Y15-24,Y15-64]", ["Y15-24", "Y15-64"]),
+        ("['01',\"02\"]", ["01", "02"]),
+        ("['01',02]", ["01", "02"]),
+        ('["00","10"]', ["00", "10"]),
+        ("[DE]", ["DE"]),
+        ("01012100", "01012100"),
+        ("C10-C12", "C10-C12"),
+    ],
+)
+def test_cli_codes_keep_zeros_and_hyphens(typed: str, sent: str | list[str]) -> None:
+    """This function checks that a code, or each code of a list, is sent as it is spelled."""
+    cli, session = make_cli()
+    fire.Fire(cli, command=["data", "x", "--product", typed])
+    assert session.calls[0][1]["product"] == sent
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["data", "x", "--tidy"],
+        ["dimensions", "x"],
+        ["categories", "x", "geo"],
+        ["raw", "x"],
+        ["to-parquet", "x.parquet", "x"],
+        ["update-csv", "x.csv", "x"],
+    ],
+)
+def test_cli_code_lists_on_every_command(
+    command: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This function checks that every command that takes filters splits such a list."""
+    monkeypatch.chdir(tmp_path)
+    cli, session = make_cli()
+    fire.Fire(cli, command=[*command, "--product", "[01012100,01012910]"])
+    assert session.calls[0][1]["product"] == ["01012100", "01012910"]
+
+
 def test_cli_dimensions_and_categories() -> None:
     """This function checks that ``dimensions`` summarises and ``categories`` lists one dimension."""
     cli, _ = make_cli()
