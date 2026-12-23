@@ -274,7 +274,10 @@ logging.getLogger("eurostat_client").setLevel(logging.INFO)
 
 The `eurostat-client` command is generated with
 [python-fire](https://github.com/google/python-fire). Filters and other query
-parameters are flags; a list of codes is written as `'[DE,FR]'`.
+parameters are flags; a list of codes is written as `'[DE,FR]'`. Leading zeros and
+hyphens are kept (`--product '[01012100,01012910]'`, `--age '[Y15-24,Y15-64]'`).
+A code made only of zeros, such as `00`, needs its own quotes, or it is read as
+the number 0: `'["00","10"]'`.
 
 ```bash
 uv run eurostat-client data iww_go_qnave --geo DE --freq Q --unit THS_T --limit 8
