@@ -475,7 +475,7 @@ it if needed).
 
 If you use this package, please cite it (see `CITATION.cff`):
 
-> Morão, H. (2026). *eurostat-client* (version 0.5.0). https://pypi.org/project/eurostat-client/
+> Morão, H. (2026). *eurostat-client* (version 0.5.1). https://pypi.org/project/eurostat-client/
 
 ## Data and terms
 
