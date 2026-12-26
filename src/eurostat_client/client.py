@@ -525,7 +525,9 @@ class Eurostat(_EurostatBase, BaseClient):
         an array, a pandas column or a generator does the same as the list. An
         empty collection, or one with a missing value, raises ``ValueError``.
         ``extra`` passes through any other query parameter, such as
-        ``sinceTimePeriod``, ``untilTimePeriod``, ``time`` or ``lang``.
+        ``sinceTimePeriod``, ``untilTimePeriod``, ``time`` or ``lang``. A date
+        in the first three is sent as its ISO day; one that can be read two
+        ways (``01/11/2026``) raises ``ValueError``.
 
         A filter code with no observation in the response (see
         :class:`MissingCodesWarning`) is reported with that warning.
@@ -899,7 +901,8 @@ class Eurostat(_EurostatBase, BaseClient):
         on a first run). The file is written through wrapkit, so the same
         extract has the same bytes on every run. Use the same ``tidy`` and
         ``include_labels`` settings on every run: a file of another shape
-        raises ``wrapkit.incremental.SchemaChangeError``.
+        (any other difference in columns than ``flag``) raises
+        ``wrapkit.incremental.SchemaChangeError`` and stays as it is.
 
         Args:
             path (str | Path): The CSV to create or update in place.

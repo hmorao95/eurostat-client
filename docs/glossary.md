@@ -25,7 +25,8 @@ dimension
 
 filter
   A dict mapping a dimension to a code or a list of codes, e.g.
-  `{"geo": ["DE", "FR"], "nace_r2": "C"}`. A list becomes repeated query keys.
+  `{"geo": ["DE", "FR"], "nace_r2": "C"}`. A list, or any other collection of
+  codes, becomes repeated query keys.
   Filtering keeps a request under Eurostat's cell limit.
 
 label

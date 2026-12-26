@@ -40,13 +40,25 @@ df = es.to_dataframe("sts_inpr_m", {"geo": "DE", "nace_r2": "C"})
 - **Codes and labels.** Every observation carries each dimension's code plus a
   `<dim>_label`. Pass `include_labels=False` to omit the labels. Labels follow
   the client language (`Eurostat(lang="fr")`; `en`, `fr` or `de`).
+- **Several codes** may be a list, a tuple, a set, an array, a pandas column or
+  index, or a generator, in every method of both clients. Repeated codes of a
+  column are sent once and the codes of a set in alphabetical order. An empty
+  collection raises `ValueError` instead of fetching every category, and so
+  does a missing value in it (use `.dropna()` on a pandas column).
 - **Filtering keeps requests small.** Eurostat rejects requests whose result
   would exceed its cell limit; filter by `geo`, `unit`, time, etc. to stay under
   it.
 - **Time range** uses the API parameters `sinceTimePeriod` / `untilTimePeriod` /
-  `time`, passed as keyword arguments.
+  `time`, passed as keyword arguments. Eurostat's period forms (`2015`,
+  `2022-S2`, `2022-Q3`, `2022-03`, `2022-W05`, `2022-03-15`) are sent as they
+  are. A date object, a timestamp or a date in figures such as `20261101` or
+  `30/11/2026` is sent as its day, `2026-11-01`; one that can be read two ways,
+  such as `01/11/2026`, raises `ValueError`. `None` means no bound.
 - **Flags** (e.g. provisional, estimate) are attached as a `flag` field when
   present.
+- **Refused requests** raise `requests.HTTPError` (`httpx.HTTPStatusError` in the
+  async client). The message ends with Eurostat's own reason when the answer
+  gives one, such as the name of a dimension that the dataset does not have.
 
 ## Comext (international trade)
 
@@ -152,9 +164,11 @@ is no longer in the fresh pull (for example outside a moving
 the file is left untouched. The update is wrapkit's `update_frame`, so the same
 extract has the same bytes on every run, sorted by the key with the date last.
 Use the same `tidy` and `include_labels` settings on every run: a file of
-another shape raises `wrapkit.incremental.SchemaChangeError` instead of mixing
-rows. {py:meth}`~eurostat_client.Eurostat.update_extract` updates the same way
-and returns wrapkit's `UpdateResult` (the counts of new and revised rows, and
+another shape (with or without labels, tidy or not, with a dimension more or
+less) raises `wrapkit.incremental.SchemaChangeError` instead of mixing rows.
+Only the `flag` column may appear or disappear.
+{py:meth}`~eurostat_client.Eurostat.update_extract` updates the same way and
+returns wrapkit's `UpdateResult` (the counts of new and revised rows, and
 `summary()`).
 
 ```python
@@ -243,8 +257,9 @@ instead of data. Eurostat sends no notice when it is ready, so the client asks
 again every `async_poll_interval` seconds (default 60) until the data comes, or
 raises {py:class}`~eurostat_client.ExtractionPendingError` once it has waited `async_timeout` seconds
 (default 900; `0` raises at once). Sending the same request later picks up the
-prepared data. Filtering the request keeps it small enough to be answered at
-once.
+prepared data. On the command line, which polls for the same 15 minutes, this is
+a one-line error and exit code 1. Filtering the request keeps it small enough to
+be answered at once.
 
 The limit is {py:data}`eurostat_client.RATE_LIMIT`. The retries are
 `wrapkit`'s, so each attempt waits on the throttle. A `requests` session from
