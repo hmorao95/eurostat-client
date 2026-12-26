@@ -49,6 +49,8 @@ Example:
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import asyncio  # For the async concurrency limit and poll sleeps
+import datetime as dt  # For checking the day of a period bound
+import re  # For recognising a day in figures
 import time  # For timing requests and pacing polls
 from pathlib import Path  # For the output file paths
 from typing import (
@@ -156,6 +158,16 @@ _ASYNC_TIMEOUT = 900.0
 
 # How a missing value (None, NaN, pandas' NaT and NA) reads as text.
 _MISSING = frozenset({"None", "nan", "NaT", "<NA>"})
+
+# The query parameters that hold periods, in lower case.
+_PERIOD_PARAMETERS = frozenset({"time", "sincetimeperiod", "untiltimeperiod"})
+
+# A day in figures, with or without a time of day: the year first (2026-11-01,
+# 2026/11/1, 20261101; six digits such as 202611 are a month) or last
+# (30/11/2026, 30.11.26).
+_CLOCK = r"(?:[T ]\d{1,2}:\d{2}\S*)?"
+_YEAR_FIRST = re.compile(r"(?!\d{5,7}(?!\d))(\d{4})([-/.]?)(\d\d?)\2(\d\d?)" + _CLOCK)
+_YEAR_LAST = re.compile(r"(\d\d?)([-/. ])(\d\d?)\2(\d{4}|\d{2})" + _CLOCK)
 
 
 def build_session(
@@ -929,6 +941,51 @@ class Eurostat(_EurostatBase, BaseClient):
         return _update_csv(Path(path), self._frame(dataset, filters, **kwargs))
 
 
+def _iso_day(name: str, period: Any) -> Any:  # ruff: ignore[any-type] - a period comes as text, a number or a date
+    """
+    This function gives a day the form Eurostat uses, ``2026-11-01``.
+
+    A date object, a date with a time of day (which is left out) and a date in
+    figures are read as that day. Every other value is returned as it is: the
+    periods Eurostat knows (``2024``, ``2024-S2``, ``2024-Q3``, ``2024-03``,
+    ``2024-W05``, ``2024-03-15``) and what it may refuse itself.
+
+    Args:
+        name (str): The query parameter, for the message.
+        period (Any): One period.
+
+    Returns:
+        Any: The day as text, or ``period`` itself.
+
+    Raises:
+        ValueError: If the day has two readings, such as ``01/11/2026`` or a
+            year in two digits, or does not exist.
+    """
+    text = str(period).strip()
+    clear = True
+    if found := _YEAR_FIRST.fullmatch(text):
+        year, month, day = int(found[1]), int(found[3]), int(found[4])
+        if f"{found[1]}-{month:02}-{day:02}" == str(period):
+            return period
+    elif found := _YEAR_LAST.fullmatch(text):
+        year = int(found[4])
+        month, day = sorted((int(found[1]), int(found[3])))
+        # The larger figure is the day if it cannot be a month; 05/05 is one day.
+        clear = len(found[4]) > 2 and (month == day or day > 12)  # ruff: ignore[magic-value-comparison] - digits of a year, months of a year
+    else:
+        return period
+    msg = (
+        f"cannot tell which day {name}={period!r} is; write the year first and in "
+        "full, such as 2026-11-01"
+    )
+    if not clear:
+        raise ValueError(msg)
+    try:
+        return dt.date(year, month, day).isoformat()
+    except ValueError as exc:
+        raise ValueError(msg) from exc
+
+
 def _as_sent(params: Mapping[str, Any]) -> dict[str, Any]:
     """
     This function gives query parameters the one form both HTTP libraries send alike.
@@ -936,10 +993,11 @@ def _as_sent(params: Mapping[str, Any]) -> dict[str, Any]:
     Several codes may come in any collection: a list, a tuple, a set, an array,
     a pandas column or index, dictionary keys or a generator. ``requests``
     would accept each, but httpx sends anything except a list or a tuple as one
-    code. A list or a tuple stays as it is, so a snapshot recorded with it is
+    code. A list or a tuple keeps its form, so a snapshot recorded with it is
     still found; any other collection becomes a list of its codes as text, each
     once, in the collection's order. A set has no fixed order (it may change
-    from one Python process to the next), so its codes are sorted.
+    from one Python process to the next), so its codes are sorted. Dates in the
+    period parameters are written as Eurostat writes them (:func:`_iso_day`).
 
     Args:
         params (Mapping[str, Any]): The parameters as the caller gave them.
@@ -950,28 +1008,33 @@ def _as_sent(params: Mapping[str, Any]) -> dict[str, Any]:
 
     Raises:
         ValueError: If a collection is empty, which the HTTP libraries would
-            drop (fetching every category instead), or holds a missing value.
+            drop (fetching every category instead), or a value is missing
+            (NaN, NaT, NA, or ``None`` in a collection).
     """
     sent: dict[str, Any] = {}
-    for name, value in params.items():
-        if isinstance(value, (str, bytes)) or not hasattr(value, "__iter__"):
-            sent[name] = value
-            continue
-        if getattr(value, "ndim", 1) == 0:  # an array that holds one value, no list
-            sent[name] = str(value)
-            continue
-        codes = value if isinstance(value, (list, tuple)) else list(value)
+    for name, given in params.items():
+        # numpy's array without a dimension holds one code.
+        value = str(given) if getattr(given, "shape", None) == () else given
+        single = isinstance(value, (str, bytes)) or not hasattr(value, "__iter__")
+        codes = [value] if single else list(value)
         if not codes:
             msg = f"empty filter list for {name!r}; pass at least one code or omit it"
             raise ValueError(msg)
-        if any(not isinstance(c, str) and str(c) in _MISSING for c in codes):
-            msg = f"missing value among the codes for {name!r}; leave it out"
+        if value is not None and any(
+            not isinstance(code, str) and str(code) in _MISSING for code in codes
+        ):
+            msg = f"missing value for {name!r}; leave it out"
             raise ValueError(msg)
-        if codes is not value:
-            codes = list(dict.fromkeys(str(c) for c in codes))
-            if isinstance(value, (set, frozenset)):
-                codes.sort()
-        sent[name] = codes
+        if str(name).casefold() in _PERIOD_PARAMETERS:
+            codes = [_iso_day(name, code) for code in codes]
+        if single:
+            sent[name] = codes[0]
+        elif isinstance(value, (list, tuple)):
+            sent[name] = tuple(codes) if isinstance(value, tuple) else codes
+        else:
+            texts = dict.fromkeys(str(code) for code in codes)
+            unordered = isinstance(value, (set, frozenset))
+            sent[name] = sorted(texts) if unordered else list(texts)
     return sent
 
 

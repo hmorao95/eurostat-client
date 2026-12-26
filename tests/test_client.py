@@ -3,8 +3,10 @@
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import asyncio  # For running the async client
+import datetime as dt  # For dates as period bounds
 import logging  # For log levels
 import time  # For the real clock and sleeps the tests patch
+from itertools import product  # For every pair of a parameter and a value
 from typing import TYPE_CHECKING, Any  # For type hints
 
 import httpx  # For mock async transports and responses
@@ -726,15 +728,17 @@ READS: dict[str, Callable[[Any, object], object]] = {
 
 
 @pytest.mark.parametrize("read", READS)
-@pytest.mark.parametrize("form", COLLECTIONS)
-def test_codes_in_any_collection(form: str, read: str) -> None:
+def test_codes_in_any_collection(read: str) -> None:
     """This function checks that every collection of codes does what the list does, in both clients."""
-    call, collect = READS[read], COLLECTIONS[form]
-    got, _, sent = through_both(lambda es: call(es, collect(["DE", "FR"])))
+    call = READS[read]
     want, _, as_list = through_both(lambda es: call(es, ["DE", "FR"]))
-    assert sent == as_list
-    assert [v for k, v in sent[0] if k == "geo"] == ["DE", "FR"]
-    assert str(got) == str(want)
+    assert [v for k, v in as_list[0] if k == "geo"] == ["DE", "FR"]
+    for form, collect in COLLECTIONS.items():
+        got, _, sent = through_both(
+            lambda es, collect=collect: call(es, collect(["DE", "FR"]))
+        )
+        assert sent == as_list, form
+        assert str(got) == str(want), form
 
 
 @pytest.mark.parametrize("form", COLLECTIONS)
@@ -757,14 +761,14 @@ def test_codes_in_any_collection_in_the_writers(form: str, tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("read", READS)
-@pytest.mark.parametrize("form", COLLECTIONS)
-def test_empty_collection_raises(form: str, read: str) -> None:
+def test_empty_collection_raises(read: str) -> None:
     """This function checks that no collection without codes turns into a request for every country."""
     call = READS[read]
-    error, _, sent = through_both(lambda es: call(es, COLLECTIONS[form]([])))
-    assert isinstance(error, ValueError)
-    assert "empty filter list for 'geo'" in str(error)
-    assert sent == []
+    for form, collect in COLLECTIONS.items():
+        error, _, sent = through_both(lambda es, collect=collect: call(es, collect([])))
+        assert isinstance(error, ValueError), form
+        assert "empty filter list for 'geo'" in str(error)
+        assert sent == [], form
 
 
 @pytest.mark.parametrize(
@@ -784,7 +788,7 @@ def test_missing_value_among_codes_raises(codes: object) -> None:
     """This function checks that a missing value among the codes is refused, not sent or left out."""
     error, _, sent = through_both(lambda es: es.data("x", {"geo": codes}))
     assert isinstance(error, ValueError)
-    assert "missing value among the codes for 'geo'" in str(error)
+    assert "missing value for 'geo'" in str(error)
     assert sent == []
 
 
@@ -867,3 +871,127 @@ def test_plain_codes_are_passed_on_as_given(codes: object) -> None:
     es.dataset_json("x", {"freq": codes})
     assert session.calls[0][1]["freq"] == codes
     assert type(session.calls[0][1]["freq"]) is type(codes)
+
+
+PERIOD_NAMES = ["sinceTimePeriod", "untilTimePeriod", "time", "TIME"]
+
+
+@pytest.mark.parametrize(
+    "period",
+    [
+        2024,
+        "2024",
+        "2024-S2",
+        "2024-Q3",
+        "2024Q3",
+        "2024-03",
+        "2024M03",
+        "202403",
+        202403,
+        "2024-W05",
+        "2024-W53",
+        "2024-03-15",
+        "2024-02-30",
+        dt.date(2024, 3, 15),
+        "2024-03-15:2024-04-15",
+        "2024-03-15 2024-04-15",
+        "anything else",
+    ],
+)
+def test_eurostats_period_forms_are_sent_as_they_are(period: object) -> None:
+    """This function checks that a period is left alone, and so is what only Eurostat can judge."""
+    bounds = dict.fromkeys(PERIOD_NAMES, period)
+    _, _, sent = through_both(lambda es: es.dataset_json("x", **bounds))
+    assert sent[0][2:] == [(name, str(period)) for name in PERIOD_NAMES]
+    # The very object: a snapshot recorded with it is found again.
+    assert es_client._query("en", None, bounds)["time"] is period
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        dt.date(2026, 11, 13),
+        dt.datetime(2026, 11, 13, 23, 30),  # ruff: ignore[call-datetime-without-tzinfo] - a naive time
+        pd.Timestamp("2026-11-13 23:30", tz="Europe/Lisbon"),
+        np.datetime64("2026-11-13T23:30:00", "ns"),
+        "2026-11-13T23:30:00Z",
+        "2026-11-13 23:30",
+        " 2026-11-13 ",
+        "20261113",
+        20261113,
+        "2026/11/13",
+        "2026.11.13",
+        "13/11/2026",
+        "11/13/2026",
+        "13.11.2026",
+        "13-11-2026 08:00",
+    ],
+)
+def test_a_day_with_one_reading_is_sent_in_iso_form(day: object) -> None:
+    """This function checks that a date in another spelling reaches Eurostat as its ISO day."""
+    bounds = dict.fromkeys(PERIOD_NAMES, day)
+    _, _, sent = through_both(lambda es: es.dataset_json("x", **bounds))
+    assert sent[0][2:] == [(name, "2026-11-13") for name in PERIOD_NAMES]
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        "01/11/2026",
+        "11/01/2026",
+        "1.11.2026",
+        "01-11-2026",
+        "01/11/2026 08:00",
+        "13/11/26",
+        "26-11-13",
+        "31/02/2026",
+        "20261301",
+        "2026/02/30",
+        "13/13/2026",
+    ],
+)
+def test_a_day_with_two_readings_or_none_raises(day: str) -> None:
+    """This function checks that an unclear or impossible date is refused before a request is sent."""
+    for name, given in product(PERIOD_NAMES, (day, [day], ("2026", day))):
+        error, _, sent = through_both(
+            lambda es, name=name, given=given: es.data("x", **{name: given})
+        )
+        assert isinstance(error, ValueError)
+        assert f"which day {name}={day!r} is" in str(error)
+        assert "2026-11-01" in str(error)
+        assert sent == []
+
+
+def test_days_in_a_collection() -> None:
+    """This function checks that several days are read like one, whatever collection they come in."""
+    days = ["2024-01-30", "2024-01-31"]
+    for given in (
+        [dt.date(2024, 1, 30), "31/01/2024"],
+        (dt.date(2024, 1, 30), "20240131"),
+        pd.date_range("2024-01-30", periods=2),
+        pd.period_range("2024-01-30", periods=2, freq="D"),
+        np.array(days, dtype="datetime64[ns]"),
+        {pd.Timestamp("2024-01-31"), pd.Timestamp("2024-01-30")},
+    ):
+        rows, _, sent = through_both(
+            lambda es, given=given: es.data("x", {"geo": "DE"}, time=given)
+        )
+        assert [v for k, v in sent[0] if k == "time"] == days
+        assert [r["time"] for r in rows] == days
+
+
+@pytest.mark.parametrize("missing", [pd.NaT, pd.NA, float("nan")])
+def test_a_missing_bound_raises(missing: object) -> None:
+    """This function checks that a missing date is refused; ``None`` means no bound."""
+    error, _, sent = through_both(lambda es: es.data("x", sinceTimePeriod=missing))
+    assert isinstance(error, ValueError)
+    assert "missing value for 'sinceTimePeriod'" in str(error)
+    assert sent == []
+
+
+def test_dates_are_read_in_period_parameters_only() -> None:
+    """This function checks that a code that looks like a date stays the code it is."""
+    _, _, sent = through_both(
+        lambda es: es.dataset_json("x", {"product": ["20240115", "01/11/2026"]})
+    )
+    assert [v for k, v in sent[0] if k == "product"] == ["20240115", "01/11/2026"]

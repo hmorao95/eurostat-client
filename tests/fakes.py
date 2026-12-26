@@ -310,7 +310,7 @@ def countries(url: httpx.URL) -> tuple[int, object]:
     """
     asked = url.params.get_list("geo")
     found = [c for c in asked or COUNTRY_VALUES if c in COUNTRY_VALUES]
-    times = url.params.get_list("time") or ["2024"]
+    times = [v for k, v in url.params.multi_items() if k.lower() == "time"] or ["2024"]
     return 200, {
         "id": ["geo", "time"],
         "size": [len(found), len(times)],
