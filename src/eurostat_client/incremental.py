@@ -218,6 +218,39 @@ def _stored_columns(path: Path) -> list[str]:
         return []
 
 
+def _check_shape(path: Path, stored: list[str], fetched: list[str]) -> None:
+    """
+    This function refuses to update a file of another shape than the fetched rows.
+
+    Every column but ``flag`` must be in both. ``update_frame`` has this check
+    too, but the option that lets a first ``flag`` column in turns it off for
+    all columns: rows would lose their labels, and rows that differ only in a
+    dimension the fetched rows lack would replace each other.
+
+    Args:
+        path (Path): The CSV, for the message.
+        stored (list[str]): Its columns.
+        fetched (list[str]): The columns of the fetched rows.
+
+    Raises:
+        SchemaChangeError: If another column is in one and not in the other.
+    """
+    from wrapkit.incremental import (
+        SchemaChangeError,
+    )  # For the shape-change error, imports pandas
+
+    adds = [c for c in fetched if c not in stored and c != "flag"]
+    lacks = [c for c in stored if c not in fetched and c != "flag"]
+    if adds or lacks:
+        msg = (
+            f"{path} has another shape than this update, which adds {adds} and "
+            f"lacks {lacks}. Update a file with the dataset and the labels and "
+            "tidy settings it was made with. If Eurostat has changed the "
+            "dataset, delete the file and fetch it again."
+        )
+        raise SchemaChangeError(msg)
+
+
 def _update_csv(path: Path, fresh: pd.DataFrame) -> UpdateResult | None:
     """
     This function creates or upserts a CSV extract from a fresh pull with wrapkit's ``update_frame``.
@@ -227,11 +260,11 @@ def _update_csv(path: Path, fresh: pd.DataFrame) -> UpdateResult | None:
     ``date`` last, so each series reads in time order, and the file is written
     with the same bytes on every run. Two Eurostat cases are handled first:
     a stored file without any columns (the blank line an empty first pull
-    used to write) is no extract, and a measure column the fresh pull lacks
-    but the file holds (``flag`` disappears once no observation is flagged)
-    is added as missing, so the unflagged rows count as revised. A measure
-    column appearing is allowed; any other change of columns (another shape,
-    labels switched on or off) raises ``wrapkit.incremental.SchemaChangeError``.
+    used to write) is no extract, and the ``flag`` column, which comes and
+    goes with the first and the last flagged observation, is added as missing
+    to the side that lacks it, so rows that gain or lose a flag count as
+    revised. Any other difference in columns is refused (see
+    :func:`_check_shape`).
 
     Args:
         path (Path): The CSV to create or update.
@@ -257,6 +290,8 @@ def _update_csv(path: Path, fresh: pd.DataFrame) -> UpdateResult | None:
         # Only blank lines: no extract, and wrapkit reads a zero-byte file as
         # a first run.
         path.write_bytes(b"")
+    if stored:
+        _check_shape(path, stored, [str(c) for c in fresh.columns])
     lost = [c for c in _MEASURE_COLUMNS if c in stored and c not in fresh.columns]
     full = fresh.assign(
         **{c: pd.Series(None, index=fresh.index, dtype=object) for c in lost}

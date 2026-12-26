@@ -4,6 +4,7 @@ from __future__ import annotations  # For postponed evaluation of annotations
 
 import logging  # For log levels
 from pathlib import Path  # For the temporary output paths
+from typing import Any  # For type hints
 
 import pandas as pd  # For building and reading back DataFrames
 import pytest  # For parametrising and log capture
@@ -216,3 +217,140 @@ def test_update_csv_refuses_another_shape(tmp_path: Path) -> None:
     with pytest.raises(SchemaChangeError):
         es.update_csv(path, "x", tidy=True)
     assert path.read_bytes() == written
+
+
+def _monthly(
+    series: list[str], values: dict[str, list[int]], flag: str = "", dim: str = "s_adj"
+) -> dict[str, Any]:
+    """
+    This function builds a made-up monthly answer for Germany, 2024-01 onwards.
+
+    Args:
+        series (list[str]): The codes of the dimension ``dim``; none leaves the
+            dimension out.
+        values (dict[str, list[int]]): The months with one value per series.
+        flag (str): The status of the last month; empty for no ``status`` block.
+        dim (str): The name of the dimension.
+
+    Returns:
+        dict[str, Any]: The JSON-stat payload.
+    """
+    months = list(values)
+    dims = {"geo": ["DE"], **({dim: series} if series else {}), "time": months}
+    cells = [values[m][i] for i in range(len(series) or 1) for m in months]
+    last = {i for i in range(len(cells)) if (i + 1) % len(months) == 0}
+    return {
+        "id": list(dims),
+        "size": [len(codes) for codes in dims.values()],
+        "dimension": {
+            name: {
+                "category": {
+                    "index": {c: i for i, c in enumerate(codes)},
+                    "label": {c: f"label of {c}" for c in codes},
+                }
+            }
+            for name, codes in dims.items()
+        },
+        "value": cells,
+        **({"status": {str(i): flag for i in last}} if flag else {}),
+    }
+
+
+DEFAULT: dict[str, bool] = {}
+NO_LABELS = {"include_labels": False}
+TIDY = {"tidy": True}
+
+# The stored months (no flag) and those of the next run, one of them new.
+OLD = {"2024-01": [1, 11], "2024-02": [2, 12]}
+NEXT = {"2024-02": [2, 12], "2024-03": [3, 13]}
+
+
+@pytest.mark.parametrize("flag", ["", "p"])
+@pytest.mark.parametrize(
+    ("before", "after", "answer"),
+    [
+        (DEFAULT, NO_LABELS, (["CA", "SCA"], NEXT)),
+        (NO_LABELS, DEFAULT, (["CA", "SCA"], NEXT)),
+        (DEFAULT, TIDY, (["CA", "SCA"], NEXT)),
+        (NO_LABELS, TIDY, (["CA", "SCA"], NEXT)),
+        (TIDY, DEFAULT, (["CA", "SCA"], NEXT)),
+        (TIDY, NO_LABELS, (["CA", "SCA"], NEXT)),
+        # The answer lacks a dimension of the file, names it differently ...
+        (DEFAULT, DEFAULT, ([], NEXT)),
+        (NO_LABELS, NO_LABELS, ([], NEXT)),
+        (TIDY, TIDY, ([], NEXT)),
+        (NO_LABELS, NO_LABELS, (["CA", "SCA"], NEXT, "adjust")),
+        (TIDY, TIDY, (["CA", "SCA"], NEXT, "adjust")),
+    ],
+)
+def test_update_csv_refuses_another_shape_with_a_first_flag(
+    before: dict[str, bool],
+    after: dict[str, bool],
+    answer: tuple[Any, ...],
+    flag: str,
+    tmp_path: Path,
+) -> None:
+    """This function checks that a file of another shape is refused, also when the run brings the first flag."""
+    series, values, *dim = answer
+    es, session = make_client(_monthly(["CA", "SCA"], OLD))
+    path = tmp_path / "x.csv"
+    es.update_csv(path, "x", None, **before)
+    written = path.read_bytes()
+    session.payload = _monthly(series, values, flag, *dim)
+    for update in (es.update_csv, es.update_extract):
+        with pytest.raises(SchemaChangeError, match="lacks") as info:
+            update(path, "x", None, **after)
+        assert str(path) in str(info.value)
+        assert path.read_bytes() == written
+
+
+@pytest.mark.parametrize("flag", ["", "p"])
+def test_update_csv_refuses_a_new_dimension(flag: str, tmp_path: Path) -> None:
+    """This function checks that rows are not stored twice when Eurostat adds a dimension to the dataset."""
+    es, session = make_client(_monthly([], OLD))
+    path = tmp_path / "x.csv"
+    es.update_csv(path, "x", include_labels=False)
+    written = path.read_bytes()
+    session.payload = _monthly(["CA"], NEXT, flag)
+    with pytest.raises(SchemaChangeError, match=r"adds \['s_adj'\]"):
+        es.update_csv(path, "x", include_labels=False)
+    assert path.read_bytes() == written
+
+
+def test_update_csv_refuses_a_file_without_values(tmp_path: Path) -> None:
+    """This function checks that a table that is no extract (it has no ``value``) is not merged into."""
+    es, _ = make_client(_monthly([], NEXT, "p"))
+    path = tmp_path / "x.csv"
+    path.write_text("geo,time\nDE,2024-01\n", "utf-8")
+    with pytest.raises(SchemaChangeError, match=r"adds \['value'\]"):
+        es.update_csv(path, "x", include_labels=False)
+    assert path.read_text("utf-8") == "geo,time\nDE,2024-01\n"
+
+
+@pytest.mark.parametrize("shape", [DEFAULT, NO_LABELS, TIDY])
+def test_update_csv_goes_on_when_the_first_flag_appears(
+    shape: dict[str, bool], tmp_path: Path
+) -> None:
+    """This function checks a scheduled update: no flag, then a first one, then none again."""
+    es, session = make_client(_monthly(["CA", "SCA"], OLD))
+    path = tmp_path / "x.csv"
+    es.update_csv(path, "x", None, **shape)
+    session.payload = _monthly(["CA", "SCA"], NEXT, "p")
+    changed = es.update_csv(path, "x", None, **shape)
+    assert sorted(changed["value"]) == [3, 13]
+    stored = pd.read_csv(path)
+    assert sorted(stored["value"]) == [1, 2, 3, 11, 12, 13]
+    assert (
+        not stored.drop(columns=["flag", "unit"], errors="ignore")
+        .isna()
+        .to_numpy()
+        .any()
+    )
+    if shape is TIDY:
+        assert "flag" not in stored  # the tidy shape drops the flags
+        return
+    assert stored.loc[stored["flag"] == "p", "time"].tolist() == ["2024-03"] * 2
+    assert es.update_csv(path, "x", None, **shape).empty
+    session.payload = _monthly(["CA", "SCA"], NEXT)
+    assert sorted(es.update_csv(path, "x", None, **shape)["value"]) == [3, 13]
+    assert pd.read_csv(path)["flag"].isna().all()
