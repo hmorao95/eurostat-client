@@ -218,35 +218,49 @@ def _stored_columns(path: Path) -> list[str]:
         return []
 
 
-def _check_shape(path: Path, stored: list[str], fetched: list[str]) -> None:
+def _check_shape(path: Path, stored: list[str], fresh: pd.DataFrame) -> None:
     """
     This function refuses to update a file of another shape than the fetched rows.
 
     Every column but ``flag`` must be in both. ``update_frame`` has this check
     too, but the option that lets a first ``flag`` column in turns it off for
     all columns: rows would lose their labels, and rows that differ only in a
-    dimension the fetched rows lack would replace each other.
+    dimension the fetched rows lack would replace each other. A column that
+    identifies rows must also hold a code in every row or, like the tidy
+    ``unit`` of a dataset without units, in none. A file with both was mixed
+    from two shapes, as version 0.5.1 and earlier could do.
 
     Args:
-        path (Path): The CSV, for the message.
+        path (Path): The CSV.
         stored (list[str]): Its columns.
-        fetched (list[str]): The columns of the fetched rows.
+        fresh (pd.DataFrame): The freshly fetched frame.
 
     Raises:
-        SchemaChangeError: If another column is in one and not in the other.
+        SchemaChangeError: If the shapes differ.
     """
+    import pandas as pd  # For reading the stored keys, imported only when used
     from wrapkit.incremental import (
         SchemaChangeError,
     )  # For the shape-change error, imports pandas
 
+    fetched = [str(c) for c in fresh.columns]
     adds = [c for c in fetched if c not in stored and c != "flag"]
     lacks = [c for c in stored if c not in fetched and c != "flag"]
-    if adds or lacks:
+    problem = f"which adds {adds} and lacks {lacks}" if adds or lacks else ""
+    if not problem:
+        keys = _key_columns(fresh)
+        held = pd.read_csv(
+            path, usecols=keys, dtype=str, keep_default_na=False, na_values=[""]
+        )
+        both = pd.concat([held.isna(), fresh[keys].isna()])
+        mixed = [c for c in keys if both[c].any() and not both[c].all()]
+        problem = f"with and without a code in {mixed}" if mixed else ""
+    if problem:
         msg = (
-            f"{path} has another shape than this update, which adds {adds} and "
-            f"lacks {lacks}. Update a file with the dataset and the labels and "
-            "tidy settings it was made with. If Eurostat has changed the "
-            "dataset, delete the file and fetch it again."
+            f"{path} has another shape than this update, {problem}. Update a file "
+            "with the dataset and the labels and tidy settings it was made with. "
+            "If Eurostat has changed the dataset, or an earlier version mixed two "
+            "shapes in the file, delete the file and fetch it again."
         )
         raise SchemaChangeError(msg)
 
@@ -291,7 +305,7 @@ def _update_csv(path: Path, fresh: pd.DataFrame) -> UpdateResult | None:
         # a first run.
         path.write_bytes(b"")
     if stored:
-        _check_shape(path, stored, [str(c) for c in fresh.columns])
+        _check_shape(path, stored, fresh)
     lost = [c for c in _MEASURE_COLUMNS if c in stored and c not in fresh.columns]
     full = fresh.assign(
         **{c: pd.Series(None, index=fresh.index, dtype=object) for c in lost}

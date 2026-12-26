@@ -354,3 +354,44 @@ def test_update_csv_goes_on_when_the_first_flag_appears(
     session.payload = _monthly(["CA", "SCA"], NEXT)
     assert sorted(es.update_csv(path, "x", None, **shape)["value"]) == [3, 13]
     assert pd.read_csv(path)["flag"].isna().all()
+
+
+def _with_unit(payload: dict[str, Any]) -> dict[str, Any]:
+    """This function returns the answer with a ``unit`` dimension of one code."""
+    unit = {"unit": {"category": {"index": {"EUR": 0}}}}
+    return {
+        **payload,
+        "id": ["unit", *payload["id"]],
+        "size": [1, *payload["size"]],
+        "dimension": {**unit, **payload["dimension"]},
+    }
+
+
+@pytest.mark.parametrize("units", ["appear", "go"])
+def test_update_csv_refuses_a_tidy_file_with_or_without_units(
+    units: str, tmp_path: Path
+) -> None:
+    """This function checks the tidy ``unit`` column, there also for a dataset without units."""
+    old, new = _monthly([], OLD), _monthly([], NEXT, "p")
+    es, session = make_client(old if units == "appear" else _with_unit(old))
+    path = tmp_path / "x.csv"
+    es.update_csv(path, "x", tidy=True)
+    written = path.read_bytes()
+    session.payload = _with_unit(new) if units == "appear" else new
+    with pytest.raises(SchemaChangeError, match=r"without a code in \['unit'\]"):
+        es.update_csv(path, "x", tidy=True)
+    assert path.read_bytes() == written
+
+
+@pytest.mark.parametrize("series", [["CA", "SCA"], []])
+def test_update_csv_refuses_a_file_an_earlier_version_mixed(
+    series: list[str], tmp_path: Path
+) -> None:
+    """This function checks that a file with rows of two shapes is not continued."""
+    path = tmp_path / "x.csv"
+    mixed = "geo,s_adj,time,value,flag\nDE,SCA,2024-01,11,\nDE,,2024-02,2,p\n"
+    path.write_text(mixed, "utf-8")
+    es, _ = make_client(_monthly(series, NEXT, "p"))
+    with pytest.raises(SchemaChangeError, match="delete the file and fetch it again"):
+        es.update_csv(path, "x", include_labels=False)
+    assert path.read_text("utf-8") == mixed
