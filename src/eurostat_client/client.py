@@ -1024,7 +1024,8 @@ def _as_sent(params: Mapping[str, Any]) -> dict[str, Any]:
             msg = f"empty filter list for {name!r}; pass at least one code or omit it"
             raise ValueError(msg)
         if value is not None and any(
-            not isinstance(code, str) and str(code) in _MISSING for code in codes
+            not isinstance(code, str) and str(code) in _MISSING
+            for code in ([given] if single else codes)
         ):
             msg = f"missing value for {name!r}; leave it out"
             raise ValueError(msg)

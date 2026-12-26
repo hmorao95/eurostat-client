@@ -981,7 +981,16 @@ def test_days_in_a_collection() -> None:
         assert [r["time"] for r in rows] == days
 
 
-@pytest.mark.parametrize("missing", [pd.NaT, pd.NA, float("nan")])
+@pytest.mark.parametrize(
+    "missing",
+    [
+        pd.NaT,
+        pd.NA,
+        float("nan"),
+        np.float64("nan"),
+        np.datetime64("NaT", "D"),
+    ],
+)
 def test_a_missing_bound_raises(missing: object) -> None:
     """This function checks that a missing date is refused; ``None`` means no bound."""
     error, _, sent = through_both(lambda es: es.data("x", sinceTimePeriod=missing))
