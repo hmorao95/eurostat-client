@@ -3,11 +3,15 @@
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import asyncio  # For running the async client
+import datetime as dt  # For dates as period bounds
 import logging  # For log levels
 import time  # For the real clock and sleeps the tests patch
+from itertools import product  # For every pair of a parameter and a value
+from operator import methodcaller  # For one call made on both clients
 from typing import TYPE_CHECKING, Any  # For type hints
 
 import httpx  # For mock async transports and responses
+import numpy as np  # For arrays of codes
 import pandas as pd  # For comparing DataFrames
 import polars as pl  # For the polars frame type
 import pytest  # For fixtures, monkeypatching and raises
@@ -33,13 +37,20 @@ from fakes import (
     PAYLOAD_UNITS,  # For the answer with units
     PENDING,  # For the pending-extraction answer
     SequenceSession,  # For a session that replays answers
+    body_bytes,  # For the bytes an answer comes as
     comext_client,  # For a Comext client on the fake API
     make_client,  # For a client on the fake API
     mock_client,  # For an async client on a mock transport
+    through_both,  # For one call through both clients
+    url_client,  # For a client whose real URLs are answered
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable  # For the handler type
+    from collections.abc import (
+        Callable,  # For the handler type
+        Iterator,  # For the order a set is read in
+    )
+    from pathlib import Path  # For the files and the snapshot folder
 
 
 def test_client_base_and_session() -> None:
@@ -79,6 +90,52 @@ def test_dataset_json_raises_on_http_error() -> None:
     es, _ = make_client(status=400)
     with pytest.raises(requests.HTTPError):
         es.dataset_json("nope")
+
+
+# An error answer in Eurostat's layout.
+REFUSAL = {
+    "status": 400,
+    "id": 150,
+    "label": 'INVALID_QUERY_DIMENSION:  Dimension "TYPO"\n is not defined',
+}
+REASON = 'INVALID_QUERY_DIMENSION: Dimension "TYPO" is not defined'
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ({"error": [REFUSAL]}, REASON),
+        ({"error": [REFUSAL, {"label": "a second one"}]}, REASON),
+        ({"error": REFUSAL}, REASON),
+        ({"error": []}, None),
+        ({"error": [{"status": 400}]}, None),
+        ({"error": [{"label": None}]}, None),
+        ({"error": "Bad Request"}, None),
+        ({}, None),
+        ([], None),
+        (None, None),
+        (b"<html>Bad Request</html>", None),
+    ],
+)
+def test_http_error_gives_eurostats_reason(body: object, reason: str | None) -> None:
+    """This function checks that both clients' error names what Eurostat says is wrong, when it says so."""
+    sync, other, _ = through_both(
+        lambda es: es.data("x", typo="X"), lambda _: (400, body)
+    )
+    assert type(sync) is requests.HTTPError
+    assert type(other) is httpx.HTTPStatusError
+    for error, start in (
+        (sync, "400 Client Error: Bad Request for url: https://"),
+        (other, "Client error '400 Bad Request' for url 'https://"),
+    ):
+        first = str(error).splitlines()[0]
+        assert first.startswith(start)
+        assert error.response.status_code == 400
+        assert error.response.content == body_bytes(body)
+        if reason is None:
+            assert "Eurostat" not in str(error)
+        else:
+            assert first.endswith(f" - Eurostat's reason: {reason}")
 
 
 def test_data_and_iter_data() -> None:
@@ -635,3 +692,316 @@ def test_comext_async() -> None:
     es, _ = comext_client()
     expected = es.to_dataframe("DS-045409", COMEXT_FILTERS, tidy=True)
     pd.testing.assert_frame_equal(frame, expected)
+
+
+# Ways to give several codes.
+COLLECTIONS: dict[str, Callable[[list[str]], object]] = {
+    "list": list,
+    "tuple": tuple,
+    "set": set,
+    "frozenset": frozenset,
+    "dictionary": dict.fromkeys,
+    "dictionary keys": lambda codes: dict.fromkeys(codes).keys(),
+    "generator": iter,
+    "numpy array": np.array,
+    "pandas column": lambda codes: pd.Series(codes, dtype=object),
+    "unique values": lambda codes: pd.Series(codes, dtype="str").unique(),
+    "pandas index": pd.Index,
+    "pandas categories": pd.Categorical,
+    "polars column": lambda codes: pl.Series(codes, dtype=pl.String),
+}
+
+# The read methods both clients have, each with ``geo`` as given.
+READS: dict[str, Callable[[Any, object], object]] = {
+    "dataset_json": lambda es, geo: es.dataset_json("x", {"geo": geo}),
+    "iter_data": lambda es, geo: es.iter_data("x", {"geo": geo}),
+    "data": lambda es, geo: es.data("x", {"geo": geo}),
+    "data, as a keyword": lambda es, geo: es.data("x", geo=geo),
+    "dimensions": lambda es, geo: es.dimensions("x", {"geo": geo}),
+    "to_dataframe": lambda es, geo: es.to_dataframe("x", {"geo": geo}),
+    "tidy": lambda es, geo: es.to_dataframe("x", {"geo": geo}, tidy=True),
+    "polars": lambda es, geo: es.to_dataframe("x", {"geo": geo}, as_polars=True),
+    "to_dataframes": lambda es, geo: es.to_dataframes({"a": {"geo": geo}, "b": None}),
+    "to_dataframes, for every dataset": lambda es, geo: es.to_dataframes(
+        ["a", "b"], geo=geo
+    ),
+}
+
+
+def _reading(
+    read: str, collect: Callable[[list[str]], object], codes: list[str]
+) -> Callable[[Any], Any]:
+    """This function returns a call of ``read`` that collects the codes anew for each client."""
+    return lambda es: READS[read](es, collect(codes))
+
+
+@pytest.mark.parametrize("read", READS)
+def test_codes_in_any_collection(read: str) -> None:
+    """This function checks that every collection of codes does what the list does, in both clients."""
+    codes = ["DE", "FR"]
+    want, _, as_list = through_both(_reading(read, list, codes))
+    assert [v for k, v in as_list[0] if k == "geo"] == codes
+    for form, collect in COLLECTIONS.items():
+        got, _, sent = through_both(_reading(read, collect, codes))
+        assert sent == as_list, form
+        assert str(got) == str(want), form
+
+
+@pytest.mark.parametrize("form", COLLECTIONS)
+def test_codes_in_any_collection_in_the_writers(form: str, tmp_path: Path) -> None:
+    """This function checks the methods only the sync client has the same way."""
+
+    def codes() -> dict[str, object]:
+        return {"geo": COLLECTIONS[form](["DE", "FR"])}
+
+    es, adapter = url_client()
+    path = tmp_path / "x.csv"
+    assert es.update_csv(path, "x", codes())["geo"].tolist() == ["DE", "FR"]
+    result = es.update_extract(path, "x", codes())
+    assert result is not None
+    assert (result.rows, result.written) == (2, False)
+    assert es.new_observations(path, "x", codes()).empty
+    parquet = es.to_parquet(tmp_path / "x.parquet", "x", codes())
+    assert pd.read_parquet(parquet)["geo"].tolist() == ["DE", "FR"]
+    assert [u.params.get_list("geo") for u in adapter.urls] == [["DE", "FR"]] * 4
+
+
+@pytest.mark.parametrize("read", READS)
+def test_empty_collection_raises(read: str) -> None:
+    """This function checks that no collection without codes turns into a request for every country."""
+    for form, collect in COLLECTIONS.items():
+        error, _, sent = through_both(_reading(read, collect, []))
+        assert isinstance(error, ValueError), form
+        assert "empty filter list for 'geo'" in str(error)
+        assert sent == [], form
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        ["DE", None],
+        [None],
+        ("DE", float("nan")),
+        pd.Series(["DE", None], dtype=object),
+        pd.Series(["DE", None], dtype="str"),
+        pd.array(["DE", None], dtype="string"),
+        np.array(["DE", np.nan], dtype=object),
+        pd.Series([1, None]),
+    ],
+)
+def test_missing_value_among_codes_raises(codes: object) -> None:
+    """This function checks that a missing value among the codes is refused, not sent or left out."""
+    error, _, sent = through_both(lambda es: es.data("x", {"geo": codes}))
+    assert isinstance(error, ValueError)
+    assert "missing value for 'geo'" in str(error)
+    assert sent == []
+
+
+def test_repeated_codes_of_a_column_are_sent_once() -> None:
+    """This function checks that a panel's country column asks for each country once, in its order."""
+    column = pd.Series(["FR", "DE", "FR", "DE", "DE"])
+    _, _, sent = through_both(lambda es: es.data("x", {"geo": column}))
+    assert [v for k, v in sent[0] if k == "geo"] == ["FR", "DE"]
+
+
+def test_numbers_in_a_collection() -> None:
+    """This function checks that codes that are numbers are sent as their digits."""
+    for codes in (range(2020, 2022), np.array([2020, 2021]), {2021, 2020}):
+        _, _, sent = through_both(methodcaller("data", "x", time=codes))
+        assert [v for k, v in sent[0] if k == "time"] == ["2020", "2021"]
+
+
+def test_array_of_one_value_is_one_code() -> None:
+    """This function checks that an array without a dimension counts as the code it holds."""
+    rows, _, sent = through_both(lambda es: es.data("x", {"geo": np.array("DE")}))
+    assert ("geo", "DE") in sent[0]
+    assert len(rows) == 1
+
+
+def test_none_is_not_sent() -> None:
+    """This function checks that a parameter set to ``None`` is left out by both clients."""
+    _, _, sent = through_both(
+        lambda es: es.data("x", {"geo": "DE"}, sinceTimePeriod=None)
+    )
+    assert [k for k, _ in sent[0]] == ["format", "lang", "geo"]
+
+
+class _InOrder(set[str]):
+    """This class is a set that is read in a given order, as another Python process may read it."""
+
+    def __init__(self, codes: list[str]) -> None:
+        """This method stores the codes and their order."""
+        super().__init__(codes)
+        self.order = codes
+
+    def __iter__(self) -> Iterator[str]:
+        """This method reads the codes in the given order."""
+        return iter(self.order)
+
+
+def test_order_of_a_set_does_not_matter() -> None:
+    """This function checks that the query and the rows are the same however a set is read."""
+    for order in (["DE", "ES", "FR"], ["FR", "ES", "DE"]):
+        rows, _, sent = through_both(
+            methodcaller("data", "x", {"geo": _InOrder(order)})
+        )
+        assert [v for k, v in sent[0] if k == "geo"] == ["DE", "ES", "FR"]
+        assert [r["geo"] for r in rows] == ["DE", "ES", "FR"]
+        frames, _, _ = through_both(methodcaller("to_dataframes", _InOrder(order)))
+        assert list(frames) == ["DE", "ES", "FR"]
+
+
+def test_snapshot_with_a_set_replays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """This function checks that an answer recorded with a set of codes is found again by both clients."""
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT_DIR", str(tmp_path))
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "record")
+    es, _ = url_client()
+    recorded = es.data("x", {"geo": _InOrder(["DE", "FR"])})
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "replay")
+    rows, _, sent = through_both(
+        lambda es: es.data("x", {"geo": _InOrder(["FR", "DE"])})
+    )
+    assert rows == recorded
+    assert sent == []
+
+
+@pytest.mark.parametrize("codes", [["DE", "FR"], ("DE", "FR"), "DE", 2020])
+def test_plain_codes_are_passed_on_as_given(codes: object) -> None:
+    """This function checks that lists and tuples keep the form snapshots were recorded under."""
+    es, session = make_client()
+    es.dataset_json("x", {"freq": codes})
+    assert session.calls[0][1]["freq"] == codes
+    assert type(session.calls[0][1]["freq"]) is type(codes)
+
+
+PERIOD_NAMES = ["sinceTimePeriod", "untilTimePeriod", "time", "TIME"]
+
+
+@pytest.mark.parametrize(
+    "period",
+    [
+        2024,
+        "2024",
+        "2024-S2",
+        "2024-Q3",
+        "2024Q3",
+        "2024-03",
+        "2024M03",
+        "202403",
+        202403,
+        "2024-W05",
+        "2024-W53",
+        "2024-03-15",
+        "2024-02-30",
+        dt.date(2024, 3, 15),
+        "2024-03-15:2024-04-15",
+        "2024-03-15 2024-04-15",
+        "anything else",
+    ],
+)
+def test_eurostats_period_forms_are_sent_as_they_are(period: object) -> None:
+    """This function checks that a period is left alone, and so is what only Eurostat can judge."""
+    bounds = dict.fromkeys(PERIOD_NAMES, period)
+    _, _, sent = through_both(lambda es: es.dataset_json("x", **bounds))
+    assert sent[0][2:] == [(name, str(period)) for name in PERIOD_NAMES]
+    # The very object: a snapshot recorded with it is found again.
+    assert es_client._query("en", None, bounds)["time"] is period
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        dt.date(2026, 11, 13),
+        dt.datetime(2026, 11, 13, 23, 30),  # ruff: ignore[call-datetime-without-tzinfo] - a naive time
+        pd.Timestamp("2026-11-13 23:30", tz="Europe/Lisbon"),
+        np.datetime64("2026-11-13T23:30:00", "ns"),
+        "2026-11-13T23:30:00Z",
+        "2026-11-13 23:30",
+        " 2026-11-13 ",
+        "20261113",
+        20261113,
+        "2026/11/13",
+        "2026.11.13",
+        "13/11/2026",
+        "11/13/2026",
+        "13.11.2026",
+        "13-11-2026 08:00",
+    ],
+)
+def test_a_day_with_one_reading_is_sent_in_iso_form(day: object) -> None:
+    """This function checks that a date in another spelling reaches Eurostat as its ISO day."""
+    bounds = dict.fromkeys(PERIOD_NAMES, day)
+    _, _, sent = through_both(lambda es: es.dataset_json("x", **bounds))
+    assert sent[0][2:] == [(name, "2026-11-13") for name in PERIOD_NAMES]
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        "01/11/2026",
+        "11/01/2026",
+        "1.11.2026",
+        "01-11-2026",
+        "01/11/2026 08:00",
+        "13/11/26",
+        "26-11-13",
+        "31/02/2026",
+        "20261301",
+        "2026/02/30",
+        "13/13/2026",
+    ],
+)
+def test_a_day_with_two_readings_or_none_raises(day: str) -> None:
+    """This function checks that an unclear or impossible date is refused before a request is sent."""
+    for name, given in product(PERIOD_NAMES, (day, [day], ("2026", day))):
+        error, _, sent = through_both(methodcaller("data", "x", **{name: given}))
+        assert isinstance(error, ValueError)
+        assert f"which day {name}={day!r} is" in str(error)
+        assert "2026-11-01" in str(error)
+        assert sent == []
+
+
+def test_days_in_a_collection() -> None:
+    """This function checks that several days are read like one, whatever collection they come in."""
+    days = ["2024-01-30", "2024-01-31"]
+    for given in (
+        [dt.date(2024, 1, 30), "31/01/2024"],
+        (dt.date(2024, 1, 30), "20240131"),
+        pd.date_range("2024-01-30", periods=2),
+        pd.period_range("2024-01-30", periods=2, freq="D"),
+        np.array(days, dtype="datetime64[ns]"),
+        {pd.Timestamp("2024-01-31"), pd.Timestamp("2024-01-30")},
+    ):
+        rows, _, sent = through_both(
+            methodcaller("data", "x", {"geo": "DE"}, time=given)
+        )
+        assert [v for k, v in sent[0] if k == "time"] == days
+        assert [r["time"] for r in rows] == days
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        pd.NaT,
+        pd.NA,
+        float("nan"),
+        np.float64("nan"),
+        np.datetime64("NaT", "D"),
+    ],
+)
+def test_a_missing_bound_raises(missing: object) -> None:
+    """This function checks that a missing date is refused; ``None`` means no bound."""
+    error, _, sent = through_both(lambda es: es.data("x", sinceTimePeriod=missing))
+    assert isinstance(error, ValueError)
+    assert "missing value for 'sinceTimePeriod'" in str(error)
+    assert sent == []
+
+
+def test_dates_are_read_in_period_parameters_only() -> None:
+    """This function checks that a code that looks like a date stays the code it is."""
+    _, _, sent = through_both(
+        lambda es: es.dataset_json("x", {"product": ["20240115", "01/11/2026"]})
+    )
+    assert [v for k, v in sent[0] if k == "product"] == ["20240115", "01/11/2026"]

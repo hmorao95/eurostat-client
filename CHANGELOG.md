@@ -7,6 +7,75 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- `update_csv` and `update_extract` refuse a stored file of another shape also in
+  a run that brings the first status flag. In 0.5.0 and 0.5.1 the first `flag`
+  column switched the check off for all columns, and before 0.5.0 there was no
+  check: labels switched on or off were merged, and when the answer lacked a
+  dimension of the file (another dataset, or one that Eurostat had changed), rows
+  that differed only in that dimension replaced each other. The file now stays as
+  it is and `wrapkit.incremental.SchemaChangeError` names the columns. A run in
+  which a flag appears for the first time works as before.
+
+  **Files to fetch again:** a file that an earlier version mixed has empty cells
+  in part of its rows, in one of two places:
+  - in the column of a dimension, such as `s_adj` or `unit`: rows are missing or
+    stored twice. `update_csv` now refuses such a file: delete it and fetch it
+    again;
+  - in the label columns (`geo_label` empty next to `geo`): only labels are
+    missing, the values are right, and updates with labels go on. Fetch the file
+    again if you need all the labels.
+- A tidy file is refused when the dataset has gained or lost its `unit`
+  dimension. The tidy shape has a `unit` column either way, so rows without a
+  unit were added next to the same periods with one. A file that this has
+  happened to is recognised by `unit` cells that are empty in part of the rows.
+  It is refused as well: delete it and fetch it again.
+- Codes given as a set, an array, a pandas column or index, dictionary keys or a
+  generator do the same as a list, in every method of `Eurostat` and
+  `AsyncEurostat`. In all versions so far the async client sent them as one
+  code, so `data`, `to_dataframe` and `to_dataframes` came back empty with a
+  warning that blamed the codes. The sync client returned the rows, but warned
+  about the text of an array or a column. An empty array or column, for which
+  the sync client fetched every category, now raises `ValueError` like an empty
+  list. The codes of a set are sent in alphabetical order, so that the rows do
+  not come in another order in the next Python process.
+
+  **Files to fetch again:** what was saved from the async client with such a
+  selection (the file has no rows), and a CSV updated with an empty array or
+  column, or one that held only `None`, as a filter: it holds categories you did
+  not ask for (look for unknown codes in the filtered column).
+
+  **Snapshots to record again:** those recorded with such a selection, by either
+  client: a replay stops with `SnapshotMiss`. Those with a single code, a list or
+  a tuple replay as before.
+- On the command line, an extraction that Eurostat is still preparing after 15
+  minutes ends in one line, `Error: Eurostat is still preparing ...`, and exit
+  code 1, instead of a traceback. In Python it raises `ExtractionPendingError`
+  as before.
+- The error of a refused request says what Eurostat found wrong, for example
+  `Dimension "NACE" is not defined`, in both clients and on the command line. It
+  only gave the status, `400 Client Error: Bad Request`. The type of the error
+  and its `response` are unchanged.
+- The async client leaves out a parameter that is `None`, such as
+  `untilTimePeriod=None`, as the sync client does. It sent the name without a
+  value. A snapshot that the async client recorded with such a parameter has to
+  be recorded again.
+
+### Changed
+
+- A date in `sinceTimePeriod`, `untilTimePeriod` or `time` that can be read two
+  ways (`01/11/2026`, or a year in two digits) raises `ValueError`; it was passed
+  on to Eurostat as typed. A date object, a timestamp, and a date in figures with
+  one reading (`20261101`, `2026/11/1`, `30/11/2026`) are sent as the day, in the
+  form `2026-11-01`; a snapshot recorded with a timestamp or such a date in figures
+  has to be recorded again. Eurostat's own period forms are sent unchanged.
+- A missing value (`None`, NaN, NaT or NA) among several codes raises
+  `ValueError`, and so does NaN, NaT or NA as a single value. The sync client left
+  a `None` out of a list and returned the rows of the other codes, so a column
+  that held nothing else fetched every category; NaN was sent as the code `nan`.
+  Take missing values out first, for example with `.dropna()`.
+
 ## [0.5.1] - 2026-12-24
 
 ### Fixed

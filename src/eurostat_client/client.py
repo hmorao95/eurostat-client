@@ -49,6 +49,8 @@ Example:
 from __future__ import annotations  # For postponed evaluation of annotations
 
 import asyncio  # For the async concurrency limit and poll sleeps
+import datetime as dt  # For checking the day of a period bound
+import re  # For recognising a day in figures
 import time  # For timing requests and pacing polls
 from pathlib import Path  # For the output file paths
 from typing import (
@@ -80,10 +82,7 @@ from eurostat_client.jsonstat import (
     _payload_frame,  # For the default-shape DataFrame
     _tidy,  # For the tidy rows
 )
-from eurostat_client.missing_codes import (
-    _CODE_LISTS,  # For the code-list parameters
-    _warn_missing,  # For warning about missing codes
-)
+from eurostat_client.missing_codes import _warn_missing  # For the missing codes
 
 if TYPE_CHECKING:
     import logging  # For the logger type
@@ -157,6 +156,19 @@ _ASYNC_LABEL = "ASYNCHRONOUS_RESPONSE"
 _ASYNC_POLL_INTERVAL = 60.0
 _ASYNC_TIMEOUT = 900.0
 
+# How a missing value (None, NaN, pandas' NaT and NA) reads as text.
+_MISSING = frozenset({"None", "nan", "NaT", "<NA>"})
+
+# The query parameters that hold periods, in lower case.
+_PERIOD_PARAMETERS = frozenset({"time", "sincetimeperiod", "untiltimeperiod"})
+
+# A day in figures, with or without a time of day: the year first (2026-11-01,
+# 2026/11/1, 20261101; six digits such as 202611 are a month) or last
+# (30/11/2026, 30.11.26).
+_CLOCK = r"(?:[T ]\d{1,2}:\d{2}\S*)?"
+_YEAR_FIRST = re.compile(r"(?!\d{5,7}(?!\d))(\d{4})([-/.]?)(\d\d?)\2(\d\d?)" + _CLOCK)
+_YEAR_LAST = re.compile(r"(\d\d?)([-/. ])(\d\d?)\2(\d{4}|\d{2})" + _CLOCK)
+
 
 def build_session(
     user_agent: str = _USER_AGENT,
@@ -180,6 +192,50 @@ def build_session(
     return session
 
 
+def _label(payload: object, block: str) -> str:
+    """
+    This function returns the text of an answer's ``error`` or ``warning`` block.
+
+    Args:
+        payload (object): A decoded JSON answer (or ``None`` when the body was
+            not JSON).
+        block (str): ``"error"`` or ``"warning"``.
+
+    Returns:
+        str: The ``label`` of the block, which is an object or a list of them
+        (the first counts), on one line; empty when there is none.
+    """
+    found = payload.get(block) if isinstance(payload, dict) else None
+    if isinstance(found, list) and found:
+        found = found[0]
+    label = found.get("label") if isinstance(found, dict) else None
+    return " ".join(str(label or "").split())
+
+
+def _raise_for_status(
+    resp: requests.Response | httpx.Response, payload: object
+) -> None:
+    """
+    This function raises the HTTP library's error for an error status, with Eurostat's reason.
+
+    The error is the library's own (``requests.HTTPError`` or
+    ``httpx.HTTPStatusError``, with its ``response``); only the first line of
+    its message is longer, when the answer says what is wrong.
+
+    Args:
+        resp (requests.Response | httpx.Response): The answer.
+        payload (object): Its decoded JSON body, or ``None``.
+    """
+    try:
+        resp.raise_for_status()
+    except Exception as exc:
+        reason = _label(payload, "error")
+        if reason:
+            first, *rest = str(exc).splitlines()
+            exc.args = ("\n".join([f"{first} - Eurostat's reason: {reason}", *rest]),)
+        raise
+
+
 def _pending_warning(payload: object) -> str | None:
     """
     This function returns the API's "treated asynchronously" warning, if ``payload`` is one.
@@ -191,12 +247,7 @@ def _pending_warning(payload: object) -> str | None:
     Returns:
         str | None: The warning's label, or ``None`` for any other answer.
     """
-    if not isinstance(payload, dict):
-        return None
-    warning = payload.get("warning")
-    if not isinstance(warning, dict):
-        return None
-    label = str(warning.get("label", ""))
+    label = _label(payload, "warning")
     return label if label.startswith(_ASYNC_LABEL) else None
 
 
@@ -250,7 +301,8 @@ def _pending_message(dataset: str, label: str, timeout: float) -> str:
     """
     return (
         f"Eurostat is still preparing {dataset} after {timeout:g} s ({label}). "
-        "Send the same request again later, or raise async_timeout."
+        "Send the same request again later; in Python, a larger async_timeout "
+        "waits longer."
     )
 
 
@@ -469,9 +521,15 @@ class Eurostat(_EurostatBase, BaseClient):
         This method fetches the raw JSON-stat payload for a dataset.
 
         ``filters`` maps a dimension to a code or a list of codes (sent as
-        repeated query keys, e.g. ``{"geo": ["DE", "FR"]}``). ``extra`` passes
-        through any other query parameter, such as ``sinceTimePeriod``,
-        ``untilTimePeriod``, ``time`` or ``lang``.
+        repeated query keys, e.g. ``{"geo": ["DE", "FR"]}``); a tuple, a set,
+        an array, a pandas column or a generator does the same as the list. An
+        empty collection, or one with a missing value, raises ``ValueError``.
+        ``extra`` passes through any other query parameter, such as
+        ``sinceTimePeriod``, ``untilTimePeriod``, ``time`` or ``lang``. A date
+        in the first three is sent as its ISO day; one that can be read two
+        ways (``01/11/2026``) raises ``ValueError``. Eurostat leaves out a
+        month that such a day falls inside: monthly data since ``2026-02-15``
+        start in March, since ``2026-02`` in February.
 
         A filter code with no observation in the response (see
         :class:`MissingCodesWarning`) is reported with that warning.
@@ -516,7 +574,7 @@ class Eurostat(_EurostatBase, BaseClient):
             time.sleep(self.async_poll_interval)
             waited += self.async_poll_interval
         # Raises requests.HTTPError for 4xx/5xx responses.
-        resp.raise_for_status()
+        _raise_for_status(resp, body)
         # A body that is not JSON raises its decode error here.
         payload: dict[str, Any] = resp.json() if body is None else body
         _warn_missing(dataset, payload, params)
@@ -735,9 +793,13 @@ class Eurostat(_EurostatBase, BaseClient):
             dict[str, pd.DataFrame] | dict[str, pl.DataFrame]: One frame per
             dataset code, in the order given.
         """
+        # Read once and checked before the first request: a generator in
+        # ``kwargs`` serves every dataset.
+        kwargs = _as_sent(kwargs)
+        items = [(c, _as_sent(f or {})) for c, f in _dataset_items(datasets)]
         frames = {
             code: self._frame(code, filters, tidy=tidy, **kwargs)
-            for code, filters in _dataset_items(datasets)
+            for code, filters in items
         }
         if as_polars:
             return {code: _as_polars(frame) for code, frame in frames.items()}
@@ -841,7 +903,8 @@ class Eurostat(_EurostatBase, BaseClient):
         on a first run). The file is written through wrapkit, so the same
         extract has the same bytes on every run. Use the same ``tidy`` and
         ``include_labels`` settings on every run: a file of another shape
-        raises ``wrapkit.incremental.SchemaChangeError``.
+        (any other difference in columns than ``flag``) raises
+        ``wrapkit.incremental.SchemaChangeError`` and stays as it is.
 
         Args:
             path (str | Path): The CSV to create or update in place.
@@ -883,6 +946,104 @@ class Eurostat(_EurostatBase, BaseClient):
         return _update_csv(Path(path), self._frame(dataset, filters, **kwargs))
 
 
+def _iso_day(name: str, period: Any) -> Any:  # ruff: ignore[any-type] - a period comes as text, a number or a date
+    """
+    This function gives a day the form Eurostat uses, ``2026-11-01``.
+
+    A date object, a date with a time of day (which is left out) and a date in
+    figures are read as that day. Every other value is returned as it is: the
+    periods Eurostat knows (``2024``, ``2024-S2``, ``2024-Q3``, ``2024-03``,
+    ``2024-W05``, ``2024-03-15``) and what it may refuse itself.
+
+    Args:
+        name (str): The query parameter, for the message.
+        period (Any): One period.
+
+    Returns:
+        Any: The day as text, or ``period`` itself.
+
+    Raises:
+        ValueError: If the day has two readings, such as ``01/11/2026`` or a
+            year in two digits, or does not exist.
+    """
+    text = str(period).strip()
+    clear = True
+    if found := _YEAR_FIRST.fullmatch(text):
+        year, month, day = int(found[1]), int(found[3]), int(found[4])
+        if f"{found[1]}-{month:02}-{day:02}" == str(period):
+            return period
+    elif found := _YEAR_LAST.fullmatch(text):
+        year = int(found[4])
+        month, day = sorted((int(found[1]), int(found[3])))
+        # The larger figure is the day if it cannot be a month; 05/05 is one day.
+        clear = len(found[4]) > 2 and (month == day or day > 12)  # ruff: ignore[magic-value-comparison] - digits of a year, months of a year
+    else:
+        return period
+    msg = (
+        f"cannot tell which day {name}={period!r} is; write the year first and in "
+        "full, such as 2026-11-01"
+    )
+    if not clear:
+        raise ValueError(msg)
+    try:
+        return dt.date(year, month, day).isoformat()
+    except ValueError as exc:
+        raise ValueError(msg) from exc
+
+
+def _as_sent(params: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    This function gives query parameters the one form both HTTP libraries send alike.
+
+    Several codes may come in any collection: a list, a tuple, a set, an array,
+    a pandas column or index, dictionary keys or a generator. ``requests``
+    would accept each, but httpx sends anything except a list or a tuple as one
+    code. A list or a tuple keeps its form, so a snapshot recorded with it is
+    still found; any other collection becomes a list of its codes as text, each
+    once, in the collection's order. A set has no fixed order (it may change
+    from one Python process to the next), so its codes are sorted. Dates in the
+    period parameters are written as Eurostat writes them (:func:`_iso_day`).
+
+    Args:
+        params (Mapping[str, Any]): The parameters as the caller gave them.
+
+    Returns:
+        dict[str, Any]: The same parameters, each a single value, a list or a
+        tuple; giving them to this function again changes nothing.
+
+    Raises:
+        ValueError: If a collection is empty, which the HTTP libraries would
+            drop (fetching every category instead), or a value is missing
+            (NaN, NaT, NA, or ``None`` in a collection).
+    """
+    sent: dict[str, Any] = {}
+    for name, given in params.items():
+        # numpy's array without a dimension holds one code.
+        value = str(given) if getattr(given, "shape", None) == () else given
+        single = isinstance(value, (str, bytes)) or not hasattr(value, "__iter__")
+        codes = [value] if single else list(value)
+        if not codes:
+            msg = f"empty filter list for {name!r}; pass at least one code or omit it"
+            raise ValueError(msg)
+        if value is not None and any(
+            not isinstance(code, str) and str(code) in _MISSING
+            for code in ([given] if single else codes)
+        ):
+            msg = f"missing value for {name!r}; leave it out"
+            raise ValueError(msg)
+        if str(name).casefold() in _PERIOD_PARAMETERS:
+            codes = [_iso_day(name, code) for code in codes]
+        if single:
+            sent[name] = codes[0]
+        elif isinstance(value, (list, tuple)):
+            sent[name] = tuple(codes) if isinstance(value, tuple) else codes
+        else:
+            texts = dict.fromkeys(str(code) for code in codes)
+            unordered = isinstance(value, (set, frozenset))
+            sent[name] = sorted(texts) if unordered else list(texts)
+    return sent
+
+
 def _query(
     lang: str, filters: dict[str, Any] | None, extra: dict[str, Any]
 ) -> dict[str, Any]:
@@ -891,7 +1052,8 @@ def _query(
 
     Shared by the sync and async clients so both send identical queries:
     ``format=JSON`` and the label language, then the dimension filters, then
-    any extra parameter (which may override ``lang``).
+    any extra parameter (which may override ``lang``), in the form of
+    :func:`_as_sent`, which refuses an empty collection of codes.
 
     Args:
         lang (str): The client's label language.
@@ -900,22 +1062,8 @@ def _query(
 
     Returns:
         dict[str, Any]: The query parameters.
-
-    Raises:
-        ValueError: If a filter or parameter is an empty list, which the HTTP
-            layer would silently drop (fetching every category instead).
     """
-    params: dict[str, Any] = {"format": "JSON", "lang": lang}
-    if filters:
-        params.update(filters)
-    params.update(extra)
-    for name, value in params.items():
-        # requests and httpx send nothing for an empty list, so ``geo=[]`` would
-        # silently become "every geo"; refuse it instead.
-        if isinstance(value, _CODE_LISTS) and not value:
-            msg = f"empty filter list for {name!r}; pass at least one code or omit it"
-            raise ValueError(msg)
-    return params
+    return _as_sent({"format": "JSON", "lang": lang, **(filters or {}), **extra})
 
 
 # --------------------------------------------------------------------------- #
@@ -1061,13 +1209,15 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
                 asynchronously after ``async_timeout`` seconds of polling.
         """
         params = _query(self.lang, filters, extra)
+        # requests leaves out a parameter that is None; httpx would send it empty.
+        given = {name: value for name, value in params.items() if value is not None}
         waited = 0.0  # seconds spent waiting to poll again
         while True:
             # The slot is held for one fetch (with its retries), not while
             # waiting to poll again.
             async with self._semaphore:
                 started = time.monotonic()
-                resp = await self._send("GET", dataset, params=params)
+                resp = await self._send("GET", dataset, params=given)
                 _log.debug(
                     "HTTP %s for %s in %.2fs",
                     resp.status_code,
@@ -1089,7 +1239,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
             await asyncio.sleep(self.async_poll_interval)
             waited += self.async_poll_interval
         # Raises httpx.HTTPStatusError for 4xx/5xx responses.
-        resp.raise_for_status()
+        _raise_for_status(resp, body)
         # A body that is not JSON raises its decode error here.
         payload: dict[str, Any] = resp.json() if body is None else body
         _warn_missing(dataset, payload, params)
@@ -1277,7 +1427,9 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
             dict[str, pd.DataFrame] | dict[str, pl.DataFrame]: One frame per
             dataset code, in the order given.
         """
-        items = _dataset_items(datasets)
+        # As in the sync client: read once and checked before the first request.
+        kwargs = _as_sent(kwargs)
+        items = [(c, _as_sent(f or {})) for c, f in _dataset_items(datasets)]
         results = await asyncio.gather(
             *(
                 self._frame(code, filters, tidy=tidy, **kwargs)

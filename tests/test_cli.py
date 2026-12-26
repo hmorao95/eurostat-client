@@ -5,6 +5,7 @@ from __future__ import annotations  # For postponed evaluation of annotations
 import json  # For reading the printed JSON
 import logging  # For log levels and the package logger
 import sys  # For the command-line arguments
+import time  # For the polls' waits, skipped here
 from pathlib import Path  # For the log file and output paths
 from typing import Any  # For type hints
 
@@ -24,6 +25,7 @@ from fakes import (
     EMPTY_PAYLOAD,  # For an answer without observations
     PAYLOAD,  # For the dataset answer
     PAYLOAD_UNITS,  # For the answer with units
+    PENDING,  # For the pending-extraction answer
     TIDY_COLUMNS,  # For the expected tidy columns
     FakeSession,  # For the fake session
     make_cli,  # For a CLI on the fake API
@@ -121,6 +123,58 @@ def test_main_reports_errors(
         es_cli.main()
     assert info.value.code == 1
     assert "404 Client Error" in capsys.readouterr().err
+
+
+def test_main_gives_the_reason_of_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """This function checks that a misspelt dimension is named in the one-line error."""
+    answer = {"error": [{"status": 400, "label": 'Dimension "TYPO" is not defined'}]}
+    serve_cli(monkeypatch, lambda: FakeSession(answer, 400))
+    monkeypatch.setattr(sys, "argv", ["eurostat-client", "data", "x", "--typo", "X"])
+    with pytest.raises(SystemExit):
+        es_cli.main()
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("Error: 400 Client Error")
+    assert line.endswith('Eurostat\'s reason: Dimension "TYPO" is not defined')
+
+
+@pytest.mark.parametrize("status", [413, 200])
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["data", "x"],
+        ["data", "x", "--tidy"],
+        ["dimensions", "x"],
+        ["categories", "x", "geo"],
+        ["raw", "x"],
+        ["to-parquet", "x.parquet", "x"],
+        ["update-csv", "x.csv", "x"],
+    ],
+)
+def test_main_reports_a_pending_extraction(
+    command: list[str],
+    status: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """This function checks that an extraction still in preparation ends in one line and exit code 1."""
+    monkeypatch.chdir(tmp_path)
+    waits: list[float] = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    serve_cli(monkeypatch, lambda: FakeSession(PENDING, status))
+    monkeypatch.setattr(sys, "argv", ["eurostat-client", *command])
+    with pytest.raises(SystemExit) as info:
+        es_cli.main()
+    assert info.value.code == 1
+    assert sum(waits) == 900
+    out, err = capsys.readouterr()
+    assert not out
+    (line,) = err.splitlines()
+    assert line.startswith("Error: Eurostat is still preparing x after 900 s")
+    assert "Send the same request again later" in line
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_configure_logging_rejects_unknown_level() -> None:
