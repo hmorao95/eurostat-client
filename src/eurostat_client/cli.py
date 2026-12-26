@@ -24,7 +24,10 @@ from wrapkit.log import (
 )
 
 from eurostat_client.client import Eurostat, _log  # For the default client and logger
-from eurostat_client.exceptions import MissingCodesWarning  # For logging missing codes
+from eurostat_client.exceptions import (
+    ExtractionPendingError,  # For reporting an extraction still in preparation
+    MissingCodesWarning,  # For logging missing codes
+)
 
 if TYPE_CHECKING:
     import pandas as pd  # For the DataFrame type
@@ -353,7 +356,8 @@ def main() -> None:
         eurostat-client --comext data DS-045409 --reporter EU --partner AE \
             --product 27101999 --flow 1 --freq M --sinceTimePeriod 2025-01
 
-    An expected error (HTTP failure, unknown dimension) prints a one-line
+    An expected error (HTTP failure, unknown dimension, an extraction that
+    Eurostat is still preparing after 15 minutes of polling) prints a one-line
     ``Error: ...`` on stderr and exits with code 1; the traceback goes to the
     log (shown with ``--log-level DEBUG`` and always written to ``--log-file``).
     A bare ``--tidy``, ``--labels`` or ``--comext`` works before or after other
@@ -374,6 +378,7 @@ def main() -> None:
                 requests.RequestException,
                 ValueError,
                 KeyError,
+                ExtractionPendingError,
                 MissingCodesWarning,
             ),
             bool_flags=("tidy", "labels", "comext"),

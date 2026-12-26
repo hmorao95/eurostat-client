@@ -250,7 +250,8 @@ def _pending_message(dataset: str, label: str, timeout: float) -> str:
     """
     return (
         f"Eurostat is still preparing {dataset} after {timeout:g} s ({label}). "
-        "Send the same request again later, or raise async_timeout."
+        "Send the same request again later; in Python, a larger async_timeout "
+        "waits longer."
     )
 
 
