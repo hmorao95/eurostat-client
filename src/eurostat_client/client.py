@@ -80,10 +80,7 @@ from eurostat_client.jsonstat import (
     _payload_frame,  # For the default-shape DataFrame
     _tidy,  # For the tidy rows
 )
-from eurostat_client.missing_codes import (
-    _CODE_LISTS,  # For the code-list parameters
-    _warn_missing,  # For warning about missing codes
-)
+from eurostat_client.missing_codes import _warn_missing  # For the missing codes
 
 if TYPE_CHECKING:
     import logging  # For the logger type
@@ -156,6 +153,9 @@ _DEFAULT_CONCURRENCY = 1
 _ASYNC_LABEL = "ASYNCHRONOUS_RESPONSE"
 _ASYNC_POLL_INTERVAL = 60.0
 _ASYNC_TIMEOUT = 900.0
+
+# How a missing value (None, NaN, pandas' NaT and NA) reads as text.
+_MISSING = frozenset({"None", "nan", "NaT", "<NA>"})
 
 
 def build_session(
@@ -469,9 +469,11 @@ class Eurostat(_EurostatBase, BaseClient):
         This method fetches the raw JSON-stat payload for a dataset.
 
         ``filters`` maps a dimension to a code or a list of codes (sent as
-        repeated query keys, e.g. ``{"geo": ["DE", "FR"]}``). ``extra`` passes
-        through any other query parameter, such as ``sinceTimePeriod``,
-        ``untilTimePeriod``, ``time`` or ``lang``.
+        repeated query keys, e.g. ``{"geo": ["DE", "FR"]}``); a tuple, a set,
+        an array, a pandas column or a generator does the same as the list. An
+        empty collection, or one with a missing value, raises ``ValueError``.
+        ``extra`` passes through any other query parameter, such as
+        ``sinceTimePeriod``, ``untilTimePeriod``, ``time`` or ``lang``.
 
         A filter code with no observation in the response (see
         :class:`MissingCodesWarning`) is reported with that warning.
@@ -735,9 +737,13 @@ class Eurostat(_EurostatBase, BaseClient):
             dict[str, pd.DataFrame] | dict[str, pl.DataFrame]: One frame per
             dataset code, in the order given.
         """
+        # Read once and checked before the first request: a generator in
+        # ``kwargs`` serves every dataset.
+        kwargs = _as_sent(kwargs)
+        items = [(c, _as_sent(f or {})) for c, f in _dataset_items(datasets)]
         frames = {
             code: self._frame(code, filters, tidy=tidy, **kwargs)
-            for code, filters in _dataset_items(datasets)
+            for code, filters in items
         }
         if as_polars:
             return {code: _as_polars(frame) for code, frame in frames.items()}
@@ -883,6 +889,52 @@ class Eurostat(_EurostatBase, BaseClient):
         return _update_csv(Path(path), self._frame(dataset, filters, **kwargs))
 
 
+def _as_sent(params: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    This function gives query parameters the one form both HTTP libraries send alike.
+
+    Several codes may come in any collection: a list, a tuple, a set, an array,
+    a pandas column or index, dictionary keys or a generator. ``requests``
+    would accept each, but httpx sends anything except a list or a tuple as one
+    code. A list or a tuple stays as it is, so a snapshot recorded with it is
+    still found; any other collection becomes a list of its codes as text, each
+    once, in the collection's order. A set has no fixed order (it may change
+    from one Python process to the next), so its codes are sorted.
+
+    Args:
+        params (Mapping[str, Any]): The parameters as the caller gave them.
+
+    Returns:
+        dict[str, Any]: The same parameters, each a single value, a list or a
+        tuple; giving them to this function again changes nothing.
+
+    Raises:
+        ValueError: If a collection is empty, which the HTTP libraries would
+            drop (fetching every category instead), or holds a missing value.
+    """
+    sent: dict[str, Any] = {}
+    for name, value in params.items():
+        if isinstance(value, (str, bytes)) or not hasattr(value, "__iter__"):
+            sent[name] = value
+            continue
+        if getattr(value, "ndim", 1) == 0:  # an array that holds one value, no list
+            sent[name] = str(value)
+            continue
+        codes = value if isinstance(value, (list, tuple)) else list(value)
+        if not codes:
+            msg = f"empty filter list for {name!r}; pass at least one code or omit it"
+            raise ValueError(msg)
+        if any(not isinstance(c, str) and str(c) in _MISSING for c in codes):
+            msg = f"missing value among the codes for {name!r}; leave it out"
+            raise ValueError(msg)
+        if codes is not value:
+            codes = list(dict.fromkeys(str(c) for c in codes))
+            if isinstance(value, (set, frozenset)):
+                codes.sort()
+        sent[name] = codes
+    return sent
+
+
 def _query(
     lang: str, filters: dict[str, Any] | None, extra: dict[str, Any]
 ) -> dict[str, Any]:
@@ -891,7 +943,8 @@ def _query(
 
     Shared by the sync and async clients so both send identical queries:
     ``format=JSON`` and the label language, then the dimension filters, then
-    any extra parameter (which may override ``lang``).
+    any extra parameter (which may override ``lang``), in the form of
+    :func:`_as_sent`, which refuses an empty collection of codes.
 
     Args:
         lang (str): The client's label language.
@@ -900,22 +953,8 @@ def _query(
 
     Returns:
         dict[str, Any]: The query parameters.
-
-    Raises:
-        ValueError: If a filter or parameter is an empty list, which the HTTP
-            layer would silently drop (fetching every category instead).
     """
-    params: dict[str, Any] = {"format": "JSON", "lang": lang}
-    if filters:
-        params.update(filters)
-    params.update(extra)
-    for name, value in params.items():
-        # requests and httpx send nothing for an empty list, so ``geo=[]`` would
-        # silently become "every geo"; refuse it instead.
-        if isinstance(value, _CODE_LISTS) and not value:
-            msg = f"empty filter list for {name!r}; pass at least one code or omit it"
-            raise ValueError(msg)
-    return params
+    return _as_sent({"format": "JSON", "lang": lang, **(filters or {}), **extra})
 
 
 # --------------------------------------------------------------------------- #
@@ -1061,13 +1100,15 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
                 asynchronously after ``async_timeout`` seconds of polling.
         """
         params = _query(self.lang, filters, extra)
+        # requests leaves out a parameter that is None; httpx would send it empty.
+        given = {name: value for name, value in params.items() if value is not None}
         waited = 0.0  # seconds spent waiting to poll again
         while True:
             # The slot is held for one fetch (with its retries), not while
             # waiting to poll again.
             async with self._semaphore:
                 started = time.monotonic()
-                resp = await self._send("GET", dataset, params=params)
+                resp = await self._send("GET", dataset, params=given)
                 _log.debug(
                     "HTTP %s for %s in %.2fs",
                     resp.status_code,
@@ -1277,7 +1318,9 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
             dict[str, pd.DataFrame] | dict[str, pl.DataFrame]: One frame per
             dataset code, in the order given.
         """
-        items = _dataset_items(datasets)
+        # As in the sync client: read once and checked before the first request.
+        kwargs = _as_sent(kwargs)
+        items = [(c, _as_sent(f or {})) for c, f in _dataset_items(datasets)]
         results = await asyncio.gather(
             *(
                 self._frame(code, filters, tidy=tidy, **kwargs)

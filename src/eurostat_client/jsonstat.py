@@ -80,10 +80,13 @@ def _dataset_items(
             mapped to filters, or bare codes (no filters).
 
     Returns:
-        list[tuple[str, dict[str, Any] | None]]: The pairs, in the order given.
+        list[tuple[str, dict[str, Any] | None]]: The pairs, in the order given;
+        a set of codes, which has no fixed order, is sorted.
     """
     if isinstance(datasets, Mapping):
         return list(datasets.items())
+    if isinstance(datasets, (set, frozenset)):
+        datasets = sorted(datasets)
     return [(code, None) for code in datasets]
 
 

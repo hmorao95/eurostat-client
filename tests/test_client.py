@@ -8,6 +8,7 @@ import time  # For the real clock and sleeps the tests patch
 from typing import TYPE_CHECKING, Any  # For type hints
 
 import httpx  # For mock async transports and responses
+import numpy as np  # For arrays of codes
 import pandas as pd  # For comparing DataFrames
 import polars as pl  # For the polars frame type
 import pytest  # For fixtures, monkeypatching and raises
@@ -36,10 +37,16 @@ from fakes import (
     comext_client,  # For a Comext client on the fake API
     make_client,  # For a client on the fake API
     mock_client,  # For an async client on a mock transport
+    through_both,  # For one call through both clients
+    url_client,  # For a client whose real URLs are answered
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable  # For the handler type
+    from collections.abc import (
+        Callable,  # For the handler type
+        Iterator,  # For the order a set is read in
+    )
+    from pathlib import Path  # For the files and the snapshot folder
 
 
 def test_client_base_and_session() -> None:
@@ -635,3 +642,181 @@ def test_comext_async() -> None:
     es, _ = comext_client()
     expected = es.to_dataframe("DS-045409", COMEXT_FILTERS, tidy=True)
     pd.testing.assert_frame_equal(frame, expected)
+
+
+# Ways to give several codes.
+COLLECTIONS: dict[str, Callable[[list[str]], object]] = {
+    "list": list,
+    "tuple": tuple,
+    "set": set,
+    "frozenset": frozenset,
+    "dictionary": dict.fromkeys,
+    "dictionary keys": lambda codes: dict.fromkeys(codes).keys(),
+    "generator": iter,
+    "numpy array": np.array,
+    "pandas column": lambda codes: pd.Series(codes, dtype=object),
+    "unique values": lambda codes: pd.Series(codes, dtype="str").unique(),
+    "pandas index": pd.Index,
+    "pandas categories": pd.Categorical,
+    "polars column": lambda codes: pl.Series(codes, dtype=pl.String),
+}
+
+# The read methods both clients have, each with ``geo`` as given.
+READS: dict[str, Callable[[Any, object], object]] = {
+    "dataset_json": lambda es, geo: es.dataset_json("x", {"geo": geo}),
+    "iter_data": lambda es, geo: es.iter_data("x", {"geo": geo}),
+    "data": lambda es, geo: es.data("x", {"geo": geo}),
+    "data, as a keyword": lambda es, geo: es.data("x", geo=geo),
+    "dimensions": lambda es, geo: es.dimensions("x", {"geo": geo}),
+    "to_dataframe": lambda es, geo: es.to_dataframe("x", {"geo": geo}),
+    "tidy": lambda es, geo: es.to_dataframe("x", {"geo": geo}, tidy=True),
+    "polars": lambda es, geo: es.to_dataframe("x", {"geo": geo}, as_polars=True),
+    "to_dataframes": lambda es, geo: es.to_dataframes({"a": {"geo": geo}, "b": None}),
+    "to_dataframes, for every dataset": lambda es, geo: es.to_dataframes(
+        ["a", "b"], geo=geo
+    ),
+}
+
+
+@pytest.mark.parametrize("read", READS)
+@pytest.mark.parametrize("form", COLLECTIONS)
+def test_codes_in_any_collection(form: str, read: str) -> None:
+    """This function checks that every collection of codes does what the list does, in both clients."""
+    call, collect = READS[read], COLLECTIONS[form]
+    got, _, sent = through_both(lambda es: call(es, collect(["DE", "FR"])))
+    want, _, as_list = through_both(lambda es: call(es, ["DE", "FR"]))
+    assert sent == as_list
+    assert [v for k, v in sent[0] if k == "geo"] == ["DE", "FR"]
+    assert str(got) == str(want)
+
+
+@pytest.mark.parametrize("form", COLLECTIONS)
+def test_codes_in_any_collection_in_the_writers(form: str, tmp_path: Path) -> None:
+    """This function checks the methods only the sync client has the same way."""
+
+    def codes() -> dict[str, object]:
+        return {"geo": COLLECTIONS[form](["DE", "FR"])}
+
+    es, adapter = url_client()
+    path = tmp_path / "x.csv"
+    assert es.update_csv(path, "x", codes())["geo"].tolist() == ["DE", "FR"]
+    result = es.update_extract(path, "x", codes())
+    assert result is not None
+    assert (result.rows, result.written) == (2, False)
+    assert es.new_observations(path, "x", codes()).empty
+    parquet = es.to_parquet(tmp_path / "x.parquet", "x", codes())
+    assert pd.read_parquet(parquet)["geo"].tolist() == ["DE", "FR"]
+    assert [u.params.get_list("geo") for u in adapter.urls] == [["DE", "FR"]] * 4
+
+
+@pytest.mark.parametrize("read", READS)
+@pytest.mark.parametrize("form", COLLECTIONS)
+def test_empty_collection_raises(form: str, read: str) -> None:
+    """This function checks that no collection without codes turns into a request for every country."""
+    call = READS[read]
+    error, _, sent = through_both(lambda es: call(es, COLLECTIONS[form]([])))
+    assert isinstance(error, ValueError)
+    assert "empty filter list for 'geo'" in str(error)
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        ["DE", None],
+        [None],
+        ("DE", float("nan")),
+        pd.Series(["DE", None], dtype=object),
+        pd.Series(["DE", None], dtype="str"),
+        pd.array(["DE", None], dtype="string"),
+        np.array(["DE", np.nan], dtype=object),
+        pd.Series([1, None]),
+    ],
+)
+def test_missing_value_among_codes_raises(codes: object) -> None:
+    """This function checks that a missing value among the codes is refused, not sent or left out."""
+    error, _, sent = through_both(lambda es: es.data("x", {"geo": codes}))
+    assert isinstance(error, ValueError)
+    assert "missing value among the codes for 'geo'" in str(error)
+    assert sent == []
+
+
+def test_repeated_codes_of_a_column_are_sent_once() -> None:
+    """This function checks that a panel's country column asks for each country once, in its order."""
+    column = pd.Series(["FR", "DE", "FR", "DE", "DE"])
+    _, _, sent = through_both(lambda es: es.data("x", {"geo": column}))
+    assert [v for k, v in sent[0] if k == "geo"] == ["FR", "DE"]
+
+
+def test_numbers_in_a_collection() -> None:
+    """This function checks that codes that are numbers are sent as their digits."""
+    for codes in (range(2020, 2022), np.array([2020, 2021]), {2021, 2020}):
+        _, _, sent = through_both(lambda es, codes=codes: es.data("x", time=codes))
+        assert [v for k, v in sent[0] if k == "time"] == ["2020", "2021"]
+
+
+def test_array_of_one_value_is_one_code() -> None:
+    """This function checks that an array without a dimension counts as the code it holds."""
+    rows, _, sent = through_both(lambda es: es.data("x", {"geo": np.array("DE")}))
+    assert ("geo", "DE") in sent[0]
+    assert len(rows) == 1
+
+
+def test_none_is_not_sent() -> None:
+    """This function checks that a parameter set to ``None`` is left out by both clients."""
+    _, _, sent = through_both(
+        lambda es: es.data("x", {"geo": "DE"}, sinceTimePeriod=None)
+    )
+    assert [k for k, _ in sent[0]] == ["format", "lang", "geo"]
+
+
+class _InOrder(set[str]):
+    """This class is a set that is read in a given order, as another Python process may read it."""
+
+    def __init__(self, codes: list[str]) -> None:
+        """This method stores the codes and their order."""
+        super().__init__(codes)
+        self.order = codes
+
+    def __iter__(self) -> Iterator[str]:
+        """This method reads the codes in the given order."""
+        return iter(self.order)
+
+
+def test_order_of_a_set_does_not_matter() -> None:
+    """This function checks that the query and the rows are the same however a set is read."""
+    for order in (["DE", "ES", "FR"], ["FR", "ES", "DE"]):
+        rows, _, sent = through_both(
+            lambda es, order=order: es.data("x", {"geo": _InOrder(order)})
+        )
+        assert [v for k, v in sent[0] if k == "geo"] == ["DE", "ES", "FR"]
+        assert [r["geo"] for r in rows] == ["DE", "ES", "FR"]
+        frames, _, _ = through_both(
+            lambda es, order=order: es.to_dataframes(_InOrder(order))
+        )
+        assert list(frames) == ["DE", "ES", "FR"]
+
+
+def test_snapshot_with_a_set_replays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """This function checks that an answer recorded with a set of codes is found again by both clients."""
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT_DIR", str(tmp_path))
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "record")
+    es, _ = url_client()
+    recorded = es.data("x", {"geo": _InOrder(["DE", "FR"])})
+    monkeypatch.setenv("WRAPKIT_SNAPSHOT", "replay")
+    rows, _, sent = through_both(
+        lambda es: es.data("x", {"geo": _InOrder(["FR", "DE"])})
+    )
+    assert rows == recorded
+    assert sent == []
+
+
+@pytest.mark.parametrize("codes", [["DE", "FR"], ("DE", "FR"), "DE", 2020])
+def test_plain_codes_are_passed_on_as_given(codes: object) -> None:
+    """This function checks that lists and tuples keep the form snapshots were recorded under."""
+    es, session = make_client()
+    es.dataset_json("x", {"freq": codes})
+    assert session.calls[0][1]["freq"] == codes
+    assert type(session.calls[0][1]["freq"]) is type(codes)

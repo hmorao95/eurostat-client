@@ -3,19 +3,30 @@ This module provides synthetic JSON-stat payloads and fake HTTP sessions for the
 
 :class:`FakeSession` serves a tiny synthetic JSON-stat payload, so every code
 path below :meth:`Eurostat.dataset_json` runs for real; :func:`mock_client`
-does the same for the async client over ``httpx``. The payloads are made up in
-Eurostat's layout.
+does the same for the async client over ``httpx``. :func:`through_both` makes one
+call through both clients and checks that they agree. The payloads are made up
+in Eurostat's layout.
 """
 
 from __future__ import annotations  # For postponed evaluation of annotations
 
+import asyncio  # For running the async client
+import json  # For the bodies of the adapter's answers
+from collections.abc import (
+    AsyncIterator,  # For telling the async iterator from a coroutine
+    Iterator,  # For telling the sync iterator from a result
+)
 from typing import TYPE_CHECKING, Any  # For type hints
 
 import httpx  # For mock async transports and responses
+import pandas as pd  # For comparing DataFrames
+import polars as pl  # For comparing polars frames
 import requests  # For the fake session and response types
+from requests.adapters import BaseAdapter  # For answering by URL
 
 from eurostat_client import (
     BASE,  # For the API base URL
+    AsyncEurostat,  # For the async client the calls are compared with
     Eurostat,  # For the client the fakes build
 )
 from eurostat_client import cli as es_cli  # For the CLI facade
@@ -284,3 +295,136 @@ COMEXT_FILTERS: dict[str, Any] = {
     "freq": "M",
     "indicators": ["QUANTITY_IN_100KG", "VALUE_IN_EUROS"],
 }
+
+
+# The made-up countries of ``countries``, with one value each.
+COUNTRY_VALUES = {"DE": 10, "ES": 20, "FR": 30}
+
+
+def countries(url: httpx.URL) -> tuple[int, object]:
+    """
+    This function answers a query as Eurostat does: the countries asked for, all without a filter.
+
+    An unknown code is dropped without an error. The countries come in the
+    order asked for, and each period asked for is one time category.
+    """
+    asked = url.params.get_list("geo")
+    found = [c for c in asked or COUNTRY_VALUES if c in COUNTRY_VALUES]
+    times = url.params.get_list("time") or ["2024"]
+    return 200, {
+        "id": ["geo", "time"],
+        "size": [len(found), len(times)],
+        "dimension": {
+            "geo": {"category": {"index": {c: i for i, c in enumerate(found)}}},
+            "time": {"category": {"index": {t: i for i, t in enumerate(times)}}},
+        },
+        "value": [COUNTRY_VALUES[c] for c in found for _ in times],
+    }
+
+
+class UrlAdapter(BaseAdapter):
+    """This class is a ``requests`` adapter that answers each URL with a function's status and body."""
+
+    def __init__(self, answer: Callable[[httpx.URL], tuple[int, object]]) -> None:
+        """This method stores the function and starts an empty list of the URLs asked for."""
+        super().__init__()
+        self.answer = answer
+        self.urls: list[httpx.URL] = []
+
+    def send(self, request: requests.PreparedRequest, **_: Any) -> requests.Response:  # type: ignore[override]  # ty: ignore[invalid-method-override]
+        """This method answers a request without a connection."""
+        self.urls.append(httpx.URL(str(request.url)))
+        status, body = self.answer(self.urls[-1])
+        resp = requests.Response()
+        resp.status_code = status
+        resp.reason = httpx.codes.get_reason_phrase(status)
+        resp.url = str(request.url)
+        resp.request = request
+        resp._content = json.dumps(body).encode()
+        return resp
+
+    def close(self) -> None:
+        """This method has nothing to close."""
+
+
+def url_client(
+    answer: Callable[[httpx.URL], tuple[int, object]] = countries, **kwargs: Any
+) -> tuple[Eurostat, UrlAdapter]:
+    """This function returns a sync client whose URLs ``answer`` serves, and the adapter that keeps them."""
+    adapter = UrlAdapter(answer)
+    session = requests.Session()
+    session.mount("https://", adapter)
+    return Eurostat(session=session, **kwargs), adapter
+
+
+def _outcome(call: Callable[[], object]) -> object:
+    """This function returns what a call gives, or the error it raises."""
+    try:
+        return call()
+    except (ValueError, requests.HTTPError, httpx.HTTPStatusError) as exc:
+        return exc
+
+
+def _assert_same(one: object, other: object) -> None:
+    """This function checks that two results, frames and mappings of frames included, are equal."""
+    if isinstance(one, dict) and isinstance(other, dict):
+        assert list(one) == list(other)
+        for key, value in one.items():
+            _assert_same(value, other[key])
+    elif isinstance(one, pd.DataFrame) and isinstance(other, pd.DataFrame):
+        pd.testing.assert_frame_equal(one, other)
+    elif isinstance(one, pl.DataFrame) and isinstance(other, pl.DataFrame):
+        assert one.equals(other)
+    elif isinstance(one, ValueError):
+        assert (type(one), str(one)) == (type(other), str(other))
+    elif not isinstance(one, Exception):
+        assert one == other
+
+
+def through_both(
+    call: Callable[[Any], Any],
+    answer: Callable[[httpx.URL], tuple[int, object]] = countries,
+) -> tuple[Any, Any, list[list[tuple[str, str]]]]:
+    """
+    This function makes one call through the sync and the async client and checks that they agree.
+
+    Both send through the library's own encoding of the query to the same
+    made-up server. They must send the same queries and give the same result
+    or ``ValueError``; the HTTP errors of the two libraries are left to the
+    caller to compare.
+
+    Args:
+        call (Callable[[Any], Any]): Calls a method of the client it is given.
+        answer (Callable[[httpx.URL], tuple[int, object]]): The server.
+
+    Returns:
+        tuple[Any, Any, list[list[tuple[str, str]]]]: The sync outcome, the
+        async outcome (a result or the error) and the queries sent.
+    """
+    urls: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(request.url)
+        status, body = answer(request.url)
+        return httpx.Response(status, json=body)
+
+    async def run() -> object:
+        """This function makes the call on an async client."""
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        async with AsyncEurostat(client=client) as aes, client:
+            result = call(aes)
+            if isinstance(result, AsyncIterator):
+                return [row async for row in result]
+            return await result
+
+    def plain() -> object:
+        result = call(es)
+        return list(result) if isinstance(result, Iterator) else result
+
+    es, adapter = url_client(answer)
+    one = _outcome(plain)
+    other = _outcome(lambda: asyncio.run(run()))
+    _assert_same(one, other)
+    queries = [url.params.multi_items() for url in adapter.urls]
+    assert queries == [url.params.multi_items() for url in urls]
+    return one, other, queries

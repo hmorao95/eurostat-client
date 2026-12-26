@@ -25,8 +25,9 @@ if TYPE_CHECKING:
 # it points at the caller's line however deep the call chain is.
 _PACKAGE_DIR = str(Path(__file__).parent)
 
-# The containers a filter value may come in; anything else is one code.
-_CODE_LISTS = (list, tuple, set, frozenset)
+# The containers several codes come in (the clients turn every other collection
+# into a list); anything else is one code.
+_CODE_LISTS = (list, tuple)
 
 # At most this many unobserved codes per dimension are named in the warning.
 _MAX_CODES_SHOWN = 10
