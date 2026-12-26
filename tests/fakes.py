@@ -336,7 +336,7 @@ class UrlAdapter(BaseAdapter):
         self.answer = answer
         self.urls: list[httpx.URL] = []
 
-    def send(self, request: requests.PreparedRequest, **_: Any) -> requests.Response:  # type: ignore[override]  # ty: ignore[invalid-method-override]
+    def send(self, request: requests.PreparedRequest, **_: Any) -> requests.Response:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         """This method answers a request without a connection."""
         self.urls.append(httpx.URL(str(request.url)))
         status, body = self.answer(self.urls[-1])

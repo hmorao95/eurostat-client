@@ -7,6 +7,7 @@ import datetime as dt  # For dates as period bounds
 import logging  # For log levels
 import time  # For the real clock and sleeps the tests patch
 from itertools import product  # For every pair of a parameter and a value
+from operator import methodcaller  # For one call made on both clients
 from typing import TYPE_CHECKING, Any  # For type hints
 
 import httpx  # For mock async transports and responses
@@ -727,16 +728,21 @@ READS: dict[str, Callable[[Any, object], object]] = {
 }
 
 
+def _reading(
+    read: str, collect: Callable[[list[str]], object], codes: list[str]
+) -> Callable[[Any], Any]:
+    """This function returns a call of ``read`` that collects the codes anew for each client."""
+    return lambda es: READS[read](es, collect(codes))
+
+
 @pytest.mark.parametrize("read", READS)
 def test_codes_in_any_collection(read: str) -> None:
     """This function checks that every collection of codes does what the list does, in both clients."""
-    call = READS[read]
-    want, _, as_list = through_both(lambda es: call(es, ["DE", "FR"]))
-    assert [v for k, v in as_list[0] if k == "geo"] == ["DE", "FR"]
+    codes = ["DE", "FR"]
+    want, _, as_list = through_both(_reading(read, list, codes))
+    assert [v for k, v in as_list[0] if k == "geo"] == codes
     for form, collect in COLLECTIONS.items():
-        got, _, sent = through_both(
-            lambda es, collect=collect: call(es, collect(["DE", "FR"]))
-        )
+        got, _, sent = through_both(_reading(read, collect, codes))
         assert sent == as_list, form
         assert str(got) == str(want), form
 
@@ -763,9 +769,8 @@ def test_codes_in_any_collection_in_the_writers(form: str, tmp_path: Path) -> No
 @pytest.mark.parametrize("read", READS)
 def test_empty_collection_raises(read: str) -> None:
     """This function checks that no collection without codes turns into a request for every country."""
-    call = READS[read]
     for form, collect in COLLECTIONS.items():
-        error, _, sent = through_both(lambda es, collect=collect: call(es, collect([])))
+        error, _, sent = through_both(_reading(read, collect, []))
         assert isinstance(error, ValueError), form
         assert "empty filter list for 'geo'" in str(error)
         assert sent == [], form
@@ -802,7 +807,7 @@ def test_repeated_codes_of_a_column_are_sent_once() -> None:
 def test_numbers_in_a_collection() -> None:
     """This function checks that codes that are numbers are sent as their digits."""
     for codes in (range(2020, 2022), np.array([2020, 2021]), {2021, 2020}):
-        _, _, sent = through_both(lambda es, codes=codes: es.data("x", time=codes))
+        _, _, sent = through_both(methodcaller("data", "x", time=codes))
         assert [v for k, v in sent[0] if k == "time"] == ["2020", "2021"]
 
 
@@ -838,13 +843,11 @@ def test_order_of_a_set_does_not_matter() -> None:
     """This function checks that the query and the rows are the same however a set is read."""
     for order in (["DE", "ES", "FR"], ["FR", "ES", "DE"]):
         rows, _, sent = through_both(
-            lambda es, order=order: es.data("x", {"geo": _InOrder(order)})
+            methodcaller("data", "x", {"geo": _InOrder(order)})
         )
         assert [v for k, v in sent[0] if k == "geo"] == ["DE", "ES", "FR"]
         assert [r["geo"] for r in rows] == ["DE", "ES", "FR"]
-        frames, _, _ = through_both(
-            lambda es, order=order: es.to_dataframes(_InOrder(order))
-        )
+        frames, _, _ = through_both(methodcaller("to_dataframes", _InOrder(order)))
         assert list(frames) == ["DE", "ES", "FR"]
 
 
@@ -953,9 +956,7 @@ def test_a_day_with_one_reading_is_sent_in_iso_form(day: object) -> None:
 def test_a_day_with_two_readings_or_none_raises(day: str) -> None:
     """This function checks that an unclear or impossible date is refused before a request is sent."""
     for name, given in product(PERIOD_NAMES, (day, [day], ("2026", day))):
-        error, _, sent = through_both(
-            lambda es, name=name, given=given: es.data("x", **{name: given})
-        )
+        error, _, sent = through_both(methodcaller("data", "x", **{name: given}))
         assert isinstance(error, ValueError)
         assert f"which day {name}={day!r} is" in str(error)
         assert "2026-11-01" in str(error)
@@ -974,7 +975,7 @@ def test_days_in_a_collection() -> None:
         {pd.Timestamp("2024-01-31"), pd.Timestamp("2024-01-30")},
     ):
         rows, _, sent = through_both(
-            lambda es, given=given: es.data("x", {"geo": "DE"}, time=given)
+            methodcaller("data", "x", {"geo": "DE"}, time=given)
         )
         assert [v for k, v in sent[0] if k == "time"] == days
         assert [r["time"] for r in rows] == days
