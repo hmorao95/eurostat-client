@@ -180,6 +180,50 @@ def build_session(
     return session
 
 
+def _label(payload: object, block: str) -> str:
+    """
+    This function returns the text of an answer's ``error`` or ``warning`` block.
+
+    Args:
+        payload (object): A decoded JSON answer (or ``None`` when the body was
+            not JSON).
+        block (str): ``"error"`` or ``"warning"``.
+
+    Returns:
+        str: The ``label`` of the block, which is an object or a list of them
+        (the first counts), on one line; empty when there is none.
+    """
+    found = payload.get(block) if isinstance(payload, dict) else None
+    if isinstance(found, list) and found:
+        found = found[0]
+    label = found.get("label") if isinstance(found, dict) else None
+    return " ".join(str(label or "").split())
+
+
+def _raise_for_status(
+    resp: requests.Response | httpx.Response, payload: object
+) -> None:
+    """
+    This function raises the HTTP library's error for an error status, with Eurostat's reason.
+
+    The error is the library's own (``requests.HTTPError`` or
+    ``httpx.HTTPStatusError``, with its ``response``); only the first line of
+    its message is longer, when the answer says what is wrong.
+
+    Args:
+        resp (requests.Response | httpx.Response): The answer.
+        payload (object): Its decoded JSON body, or ``None``.
+    """
+    try:
+        resp.raise_for_status()
+    except Exception as exc:
+        reason = _label(payload, "error")
+        if reason:
+            first, *rest = str(exc).splitlines()
+            exc.args = ("\n".join([f"{first} - Eurostat's reason: {reason}", *rest]),)
+        raise
+
+
 def _pending_warning(payload: object) -> str | None:
     """
     This function returns the API's "treated asynchronously" warning, if ``payload`` is one.
@@ -191,12 +235,7 @@ def _pending_warning(payload: object) -> str | None:
     Returns:
         str | None: The warning's label, or ``None`` for any other answer.
     """
-    if not isinstance(payload, dict):
-        return None
-    warning = payload.get("warning")
-    if not isinstance(warning, dict):
-        return None
-    label = str(warning.get("label", ""))
+    label = _label(payload, "warning")
     return label if label.startswith(_ASYNC_LABEL) else None
 
 
@@ -519,7 +558,7 @@ class Eurostat(_EurostatBase, BaseClient):
             time.sleep(self.async_poll_interval)
             waited += self.async_poll_interval
         # Raises requests.HTTPError for 4xx/5xx responses.
-        resp.raise_for_status()
+        _raise_for_status(resp, body)
         # A body that is not JSON raises its decode error here.
         payload: dict[str, Any] = resp.json() if body is None else body
         _warn_missing(dataset, payload, params)
@@ -1131,7 +1170,7 @@ class AsyncEurostat(_EurostatBase, AsyncBaseClient):
             await asyncio.sleep(self.async_poll_interval)
             waited += self.async_poll_interval
         # Raises httpx.HTTPStatusError for 4xx/5xx responses.
-        resp.raise_for_status()
+        _raise_for_status(resp, body)
         # A body that is not JSON raises its decode error here.
         payload: dict[str, Any] = resp.json() if body is None else body
         _warn_missing(dataset, payload, params)

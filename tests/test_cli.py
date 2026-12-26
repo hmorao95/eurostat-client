@@ -125,6 +125,20 @@ def test_main_reports_errors(
     assert "404 Client Error" in capsys.readouterr().err
 
 
+def test_main_gives_the_reason_of_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """This function checks that a misspelt dimension is named in the one-line error."""
+    answer = {"error": [{"status": 400, "label": 'Dimension "TYPO" is not defined'}]}
+    serve_cli(monkeypatch, lambda: FakeSession(answer, 400))
+    monkeypatch.setattr(sys, "argv", ["eurostat-client", "data", "x", "--typo", "X"])
+    with pytest.raises(SystemExit):
+        es_cli.main()
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("Error: 400 Client Error")
+    assert line.endswith('Eurostat\'s reason: Dimension "TYPO" is not defined')
+
+
 @pytest.mark.parametrize("status", [413, 200])
 @pytest.mark.parametrize(
     "command",

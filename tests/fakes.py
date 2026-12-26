@@ -322,6 +322,11 @@ def countries(url: httpx.URL) -> tuple[int, object]:
     }
 
 
+def body_bytes(body: object) -> bytes:
+    """This function returns an answer's bytes: JSON, or ``body`` itself if it is bytes already."""
+    return body if isinstance(body, bytes) else json.dumps(body).encode()
+
+
 class UrlAdapter(BaseAdapter):
     """This class is a ``requests`` adapter that answers each URL with a function's status and body."""
 
@@ -340,7 +345,7 @@ class UrlAdapter(BaseAdapter):
         resp.reason = httpx.codes.get_reason_phrase(status)
         resp.url = str(request.url)
         resp.request = request
-        resp._content = json.dumps(body).encode()
+        resp._content = body_bytes(body)
         return resp
 
     def close(self) -> None:
@@ -406,7 +411,7 @@ def through_both(
     def handler(request: httpx.Request) -> httpx.Response:
         urls.append(request.url)
         status, body = answer(request.url)
-        return httpx.Response(status, json=body)
+        return httpx.Response(status, content=body_bytes(body))
 
     async def run() -> object:
         """This function makes the call on an async client."""

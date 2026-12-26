@@ -34,6 +34,7 @@ from fakes import (
     PAYLOAD_UNITS,  # For the answer with units
     PENDING,  # For the pending-extraction answer
     SequenceSession,  # For a session that replays answers
+    body_bytes,  # For the bytes an answer comes as
     comext_client,  # For a Comext client on the fake API
     make_client,  # For a client on the fake API
     mock_client,  # For an async client on a mock transport
@@ -86,6 +87,52 @@ def test_dataset_json_raises_on_http_error() -> None:
     es, _ = make_client(status=400)
     with pytest.raises(requests.HTTPError):
         es.dataset_json("nope")
+
+
+# An error answer in Eurostat's layout.
+REFUSAL = {
+    "status": 400,
+    "id": 150,
+    "label": 'INVALID_QUERY_DIMENSION:  Dimension "TYPO"\n is not defined',
+}
+REASON = 'INVALID_QUERY_DIMENSION: Dimension "TYPO" is not defined'
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ({"error": [REFUSAL]}, REASON),
+        ({"error": [REFUSAL, {"label": "a second one"}]}, REASON),
+        ({"error": REFUSAL}, REASON),
+        ({"error": []}, None),
+        ({"error": [{"status": 400}]}, None),
+        ({"error": [{"label": None}]}, None),
+        ({"error": "Bad Request"}, None),
+        ({}, None),
+        ([], None),
+        (None, None),
+        (b"<html>Bad Request</html>", None),
+    ],
+)
+def test_http_error_gives_eurostats_reason(body: object, reason: str | None) -> None:
+    """This function checks that both clients' error names what Eurostat says is wrong, when it says so."""
+    sync, other, _ = through_both(
+        lambda es: es.data("x", typo="X"), lambda _: (400, body)
+    )
+    assert type(sync) is requests.HTTPError
+    assert type(other) is httpx.HTTPStatusError
+    for error, start in (
+        (sync, "400 Client Error: Bad Request for url: https://"),
+        (other, "Client error '400 Bad Request' for url 'https://"),
+    ):
+        first = str(error).splitlines()[0]
+        assert first.startswith(start)
+        assert error.response.status_code == 400
+        assert error.response.content == body_bytes(body)
+        if reason is None:
+            assert "Eurostat" not in str(error)
+        else:
+            assert first.endswith(f" - Eurostat's reason: {reason}")
 
 
 def test_data_and_iter_data() -> None:
