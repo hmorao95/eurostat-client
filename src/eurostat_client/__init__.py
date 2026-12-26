@@ -35,7 +35,7 @@ from eurostat_client.exceptions import (
 )
 
 #: The package version (kept equal to pyproject.toml and CITATION.cff).
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 
 __all__ = [
     "BASE",
