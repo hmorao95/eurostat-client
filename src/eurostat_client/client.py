@@ -527,7 +527,9 @@ class Eurostat(_EurostatBase, BaseClient):
         ``extra`` passes through any other query parameter, such as
         ``sinceTimePeriod``, ``untilTimePeriod``, ``time`` or ``lang``. A date
         in the first three is sent as its ISO day; one that can be read two
-        ways (``01/11/2026``) raises ``ValueError``.
+        ways (``01/11/2026``) raises ``ValueError``. Eurostat leaves out a
+        month that such a day falls inside: monthly data since ``2026-02-15``
+        start in March, since ``2026-02`` in February.
 
         A filter code with no observation in the response (see
         :class:`MissingCodesWarning`) is reported with that warning.

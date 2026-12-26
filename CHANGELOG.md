@@ -24,12 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org).
     stored twice. `update_csv` now refuses such a file: delete it and fetch it
     again;
   - in the label columns (`geo_label` empty next to `geo`): only labels are
-    missing, the values are right and updates go on. Fetch the file again if you
-    need the labels.
+    missing, the values are right, and updates with labels go on. Fetch the file
+    again if you need all the labels.
 - A tidy file is refused when the dataset has gained or lost its `unit`
   dimension. The tidy shape has a `unit` column either way, so rows without a
-  unit were added next to the same periods with one. Such a file is recognised
-  by `unit` cells that are empty in part of the rows, and is refused as well.
+  unit were added next to the same periods with one. A file that this has
+  happened to is recognised by `unit` cells that are empty in part of the rows.
+  It is refused as well: delete it and fetch it again.
 - Codes given as a set, an array, a pandas column or index, dictionary keys or a
   generator do the same as a list, in every method of `Eurostat` and
   `AsyncEurostat`. In all versions so far the async client sent them as one
@@ -42,8 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org).
 
   **Files to fetch again:** what was saved from the async client with such a
   selection (the file has no rows), and a CSV updated with an empty array or
-  column as a filter: it holds categories you did not ask for (look for unknown
-  codes in the filtered column).
+  column, or one that held only `None`, as a filter: it holds categories you did
+  not ask for (look for unknown codes in the filtered column).
 
   **Snapshots to record again:** those recorded with such a selection, by either
   client: a replay stops with `SnapshotMiss`. Those with a single code, a list or
@@ -58,18 +59,22 @@ and this project adheres to [Semantic Versioning](https://semver.org).
   and its `response` are unchanged.
 - The async client leaves out a parameter that is `None`, such as
   `untilTimePeriod=None`, as the sync client does. It sent the name without a
-  value.
+  value. A snapshot that the async client recorded with such a parameter has to
+  be recorded again.
 
 ### Changed
 
 - A date in `sinceTimePeriod`, `untilTimePeriod` or `time` that can be read two
   ways (`01/11/2026`, or a year in two digits) raises `ValueError`; it was passed
   on to Eurostat as typed. A date object, a timestamp, and a date in figures with
-  one reading (`20261101`, `2026/11/1`, `30/11/2026`) are sent as the day,
-  `2026-11-01`. Eurostat's own period forms are sent unchanged.
+  one reading (`20261101`, `2026/11/1`, `30/11/2026`) are sent as the day, in the
+  form `2026-11-01`; a snapshot recorded with a timestamp or such a date in figures
+  has to be recorded again. Eurostat's own period forms are sent unchanged.
 - A missing value (`None`, NaN, NaT or NA) among several codes raises
-  `ValueError`. The sync client left a `None` out, so a column that held nothing
-  else fetched every category; NaN was sent as the code `nan`.
+  `ValueError`, and so does NaN, NaT or NA as a single value. The sync client left
+  a `None` out of a list and returned the rows of the other codes, so a column
+  that held nothing else fetched every category; NaN was sent as the code `nan`.
+  Take missing values out first, for example with `.dropna()`.
 
 ## [0.5.1] - 2026-12-24
 

@@ -52,8 +52,12 @@ df = es.to_dataframe("sts_inpr_m", {"geo": "DE", "nace_r2": "C"})
   `time`, passed as keyword arguments. Eurostat's period forms (`2015`,
   `2022-S2`, `2022-Q3`, `2022-03`, `2022-W05`, `2022-03-15`) are sent as they
   are. A date object, a timestamp or a date in figures such as `20261101` or
-  `30/11/2026` is sent as its day, `2026-11-01`; one that can be read two ways,
-  such as `01/11/2026`, raises `ValueError`. `None` means no bound.
+  `30/11/2026` is sent as its day, in the form `2026-11-01`; one that can be read
+  two ways, such as `01/11/2026`, raises `ValueError`. `None` means no bound.
+  Eurostat takes a day as a bound for monthly and quarterly data too, but leaves
+  out a month that the day falls inside: monthly data start in March with
+  `sinceTimePeriod="2026-02-15"` and end in April with
+  `untilTimePeriod="2026-05-15"`. Give the month itself (`2026-02`) to include it.
 - **Flags** (e.g. provisional, estimate) are attached as a `flag` field when
   present.
 - **Refused requests** raise `requests.HTTPError` (`httpx.HTTPStatusError` in the
